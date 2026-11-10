@@ -1,0 +1,43 @@
+{
+  "name": "dess-email-shield",
+  "version": "0.1.0",
+  "description": "DESS (Disposable Email Shield Service) — Self-hosted, zero-API, dual-mode disposable email detection engine.",
+  "main": "dist/src/core/index.js",
+  "types": "dist/src/core/index.d.ts",
+  "keywords": [
+    "disposable-email",
+    "burner-email",
+    "email-verification",
+    "smtp-verifier",
+    "fraud-prevention",
+    "anti-spam"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "tsx standalone/server.ts",
+    "start:prod": "node dist/standalone/server.js",
+    "check": "tsx standalone/cli.ts",
+    "download:asn": "tsx scripts/fetch-asn.ts",
+    "seed:mx": "tsx scripts/seed-mx-intel.ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.0.3",
+    "dotenv": "^18.0.10",
+    "fastify": "^5.12.8",
+    "maxmind": "^5.0.8",
+    "tar": "^7.5.22",
+    "tldts": "^7.4.19"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}

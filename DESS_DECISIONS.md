@@ -1,0 +1,345 @@
+# DESS (Disposable Email Shield Service) — Implementation Decision Record
+
+> **Document:** `DESS_DECISIONS.md` · **Version:** 1.0.0 · **Status:** ACTIVE
+> **Created:** 2026-11-10 (Phase 0 — Architecture Normalization & Decision Record; updated same day with the Phase 1 bootstrap directive)
+> **Authority:** This record is the **authoritative implementation decision source**. Where this document and the master blueprint conflict, **this document governs implementation**.
+> **Master blueprint policy:** `DESS_Master_Architecture_Blueprint.md` is **IMMUTABLE** — it must not be rewritten, renamed, reformatted, or replaced. All corrections apply **forward**, in code and documents, never retroactively to the blueprint.
+>
+> **Blueprint verification snapshot (unchanged since audit):**
+> `md5 ea6d7108586a5bb0e4d6c7928a10fd3e` · 49,796 bytes · 895 lines · mtime 2026-11-10 18:25:17 +0500
+>
+> **Naming evidence baseline:** case-insensitive `dress` substring matches: 71 tokens on 63 lines;
+> genuine project-name references: **68 on 60 lines** (3 false positives: "suba**dress**ing" L69/L332, "A**ddresses**" L503).
+> Line references below are valid for this snapshot.
+
+---
+
+## 1. Project Identity
+
+### 1.1 Official Name — LOCKED
+
+**DESS** — **D**isposable **E**mail **S**hield **S**ervice.
+
+An uncompromising, multi-layered disposable/temporary-email detection engine (TypeScript, Node.js): static burner lists + deep DNS/MX infrastructure fingerprinting + offline ASN intelligence + active catch-all SMTP probing + lexical/velocity heuristics + a self-learning auto-ban loop — zero paid APIs, zero mandatory Docker.
+
+> Historical note: the master blueprint was authored under the superseded name **"DRESS"**. "DRESS" is a spelling of the acronym only; the approved identity is **DESS**, and the workspace directory was already correctly named `dess`.
+
+### 1.2 Locked Naming Conventions (APPROVED — operator directive, 2026-11-10)
+
+| Item | Locked value | Must be applied in |
+|---|---|---|
+| Project name (docs, UI, prose) | **DESS** | README, PORTABLE-HELPER, MAXMIND-ASN-FILE, inline comments, API responses |
+| Repository directory | **`dess`** | Filesystem path (already correct; no rename needed) |
+| npm package name | **`dess-email-shield`** | `package.json` `name`; GitHub repo slug at release (Phase 13) |
+| SQLite database | **`dess.sqlite`** | `ShieldConfig.dbPath` default, `src/core/data/`, `.gitignore` patterns `*.sqlite*` |
+| Environment variables | **`DESS_*`** | `.env.example`, `standalone/env.ts`, `local-store` defaults, docs |
+| SMTP probe mailbox prefix | **`dess_probe_`** | `src/core/engine/smtp-prober.ts` random catch-all probe recipient |
+| Log prefix | **`[DESS]`** | `src/core/utils/logger.ts` default tag |
+
+Badge note: the blueprint's `[DRESS] GeoLite2-ASN.mmdb not found …` startup warning (L840) becomes `[DESS] …` in implementation.
+
+Blueprint strings are NOT edited — old-name identifiers survive only inside the immutable blueprint.
+
+---
+
+## 2. Architecture Overview (as designed by the master blueprint; offline/network classification formalized by IC-06, §5.6)
+
+- **Dual-mode deployment (EX-01):** a standalone Fastify HTTP microservice **and** a drop-in portable library (`src/core/`, class `EmailShield`) embeddable in any Node.js/TypeScript host app.
+- **Six-stage verification pipeline (EX-08):** every `verify(email)` passes ordered short-circuit stages:
+
+| Stage | Responsibility | Module (planned) | Dependency class (IC-06) |
+|---|---|---|---|
+| 1 | Syntax & normalization: RFC strict syntax, length ≤ 254, reject punycode `xn--` homographs, strip `+tag`, Gmail-dot strip, PSL root domain via `tldts` | `src/core/engine/normalizer.ts` | **Offline** (pure CPU) |
+| 2 | O(1) RAM lookups: allowlist (overrides all), exact/root domain blocklists, SQLite-sourced quarantines | `src/core/db/local-store.ts` | **Offline** (SQLite + RAM) |
+| 3 | DNS & MX infrastructure: parallel MX/A/TXT(SPF)/TXT(`_dmarc`) within 800 ms window; MX-host/IP blocklists; offline `.mmdb` ASN of primary MX IP | `src/core/engine/dns-intel.ts` | **Network** (DNS) + **offline** (ASN DB on the resolved IP) |
+| 4 | Active SMTP catch-all probe: raw TCP/25, EHLO → `MAIL FROM` → random `dess_probe_*` RCPT → real-mailbox RCPT → `QUIT`; **never sends DATA** | `src/core/engine/smtp-prober.ts` | **Network** (outbound TCP/25), **conditional** (config / circuit breaker / enterprise-MX skip) |
+| 5 | Behavioral heuristics: Shannon entropy of local-part (> 3.7 bits), vowel/consonant ratio, keyboard-walk/sequential digits; 15-min sliding-window velocity counters (SQLite) | `src/core/engine/heuristics.ts` | **Offline** (lexical + local SQLite counters) |
+| 6 | Risk aggregation 0–100, threshold compare, auto-ban writes, `verification_logs` audit, rich result JSON | `src/core/engine/pipeline.ts` | **Offline** (local SQLite writes) |
+
+Background: `src/core/sync/list-updater.ts` fetches open-source burner lists over the network (default every 6 h) — **Background-network**, non-blocking.
+
+- **TypeScript/Node.js architecture:** Node ≥ 20, TypeScript 5+ per blueprint, strict mode, ES2022 target, NodeNext modules; `standalone/` + `scripts/` never imported by `src/core/` (EX-04).
+- **Persistence & caching:** embedded SQLite (`better-sqlite3`, WAL, `synchronous=NORMAL`) for ban lists, allowlist, audit logs, velocity hot windows; synchronized V8 `Set` hot-path caches (`blockedDomains`, `blockedMxHosts`, `blockedMxIps`, `allowedDomains`). Blueprint latency figures (< 0.05 ms RAM read / < 0.5 ms WAL write) are **design targets, not verified performance**.
+- **Local ASN database:** operator-provided MaxMind `GeoLite2-ASN.mmdb` in `src/core/data/`; missing file ⇒ warn once (`[DESS] …`) and continue without ASN checks (EX-25).
+- **Zero mandatory Docker / paid APIs:** no Redis, PostgreSQL, RabbitMQ, or containers required; no external HTTP calls *inside* the blocklist/heuristic stages — headline "Offline-Capable" applies to the offline components only (see 4.8).
+
+---
+
+## 3. Existing Architecture Decisions (recorded from blueprint v1.0.0 — NOT re-ratified here)
+
+Status code: **RECORDED** — carried forward as the plan of record inherited from the blueprint; formal ratification happens phase-by-phase on the roadmap below. Nothing in this section was approved by omission.
+
+| ID | Decision | Blueprint ref |
+|---|---|---|
+| EX-01 | Dual-mode: standalone microservice + portable `src/core/` library | §1, §4 |
+| EX-02 | Zero external paid APIs; all checks local | §1 L38–41 |
+| EX-03 | Zero Docker/daemons (no Redis/PostgreSQL/RabbitMQ) | §1 L41–43 |
+| EX-04 | `src/core/` decoupling: zero imports from `standalone/` or `scripts/` | §1 L44, §4 |
+| EX-05 | Node ≥ 20, TypeScript 5+ | L6 |
+| EX-06 | Embedded SQLite (`better-sqlite3`), WAL mode, `synchronous=NORMAL` | L6, L486–487, §7 |
+| EX-07 | RAM hot-path caches → O(1) lookups; SQLite cold path | L320, §7 |
+| EX-08 | Six-stage short-circuit pipeline | §3 |
+| EX-09 | Normalizer rules: strict syntax, `xn--` rejection, `+tag` & Gmail-dot strip, PSL extraction, 254-char cap | §5-12, L326–333 |
+| EX-10 | DNS intel: parallel MX/A/SPF/DMARC, 800 ms AbortController window, primary-MX IP resolution | §5-13, L334–340 |
+| EX-11 | SMTP prober: raw `net.Socket`, EHLO→MAIL FROM→RCPT probes, `dess_probe_` randomized recipient, never DATA, send QUIT | §5-14, §14, L341–349 |
+| EX-12 | Circuit breaker: disable Port-25 probing for process lifetime after 5 consecutive `ECONNREFUSED`/`ETIMEDOUT` | L349, L865 |
+| EX-13 | Greylisting: 4xx SMTP replies treated as neutral (`isCatchAll: null`, 0 points) | L868–869 |
+| EX-14 | Skip SMTP probe for verified enterprise MX hosts ( `.google.com`, `.pphosted.com`, …) | L113–114 |
+| EX-15 | Heuristics: Shannon entropy > 3.7 bits, vowel/consonant ratio, keyboard-walk/sequential-digit detection | §5-15, L350–355 |
+| EX-16 | Velocity: 15-min sliding windows; ≥ 5 signups/rootDomain, ≥ 10 signups/MX IP | L548–552 |
+| EX-17 | Risk score 0–100, `blockThreshold` default 70; weight table incl. `ENTERPRISE_MX_BONUS −40` | §8 |
+| EX-18 | Auto-ban feedback: block domain, MX host, MX IP → SQLite quarantine + immediate RAM pick-up | §3, §8 |
+| EX-19 | Background list sync: plain-text GitHub-hosted lists → `tldts` root extraction → SQLite + atomic RAM swap; default 6 h | §5-17, §13 |
+| EX-20 | Bundled seed list (~5,000 burner domains) loads when `blocked_domains` empty | L188, L591, L323 |
+| EX-21 | SQLite schema: `blocked_domains`, `blocked_mx_hosts`, `blocked_mx_ips`, `allowed_domains`, `verification_logs` + 2 indexes | §7 |
+| EX-22 | Standalone API: Fastify `POST /v1/verify`, `POST /v1/admin/block`, `POST /v1/admin/allow`, `GET /health`, `x-api-key` auth | L365–366, §10 |
+| EX-23 | Standalone env pipeline: `.env` → validated `DESS_*` config, overriding `ShieldConfig` defaults | §5-21, §6 |
+| EX-24 | Audit retention: purge `verification_logs` rows older than 30 days, daily | L325, L326, L872–873 |
+| EX-25 | Missing `.mmdb` ⇒ single warning, no crash, ASN stage skipped | L836–841 |
+| EX-26 | MIT license | L163, L404–405 |
+| EX-27 | Vitest suite: `normalizer`, `heuristics`, `pipeline` (DNS/SMTP mocked) | §4, L395 |
+| EX-28 | Portable integration: copy `src/core/`; install `tldts maxmind better-sqlite3` (+types); singleton `EmailShield`; `close()` on `SIGTERM` | §11 |
+
+---
+
+## 4. Verified Specification Problems (inspection evidence — blueprint untouched)
+
+Verified during the inspection-only audit against the blueprint snapshot: eight problem classes (SP-01…SP-08) plus one minor informational item. The blueprint itself is NOT edited — each problem is superseded here or in implementation.
+
+| ID | Problem | Verified evidence (snapshot lines) | Implementation impact |
+|---|---|---|---|
+| SP-01 | Missing Section 2 "Locked Architectural Decisions" — promised in TOC, no `## 2.` heading anywhere in the body | TOC entry L15; orphan bullets L44–45 | The "locked decisions" list must be reconstructed from surviving bullets (§3 of this file) — see OD-16 |
+| SP-02 | Corrupted URL schemes: scheme-less `"://"` literals | L67, L464, L758, L864, L885 | Broken EHLO/HELO examples propagate into config defaults & test cases; must not be copied into code |
+| SP-03 | Truncated threat-intel URLs: all 6 are exactly `https://githubusercontent.com` (no repo paths/files); §13 claims "15+" sources but names only 6 | L844, L846–856 | Sources unusable as written; no substitutions invented (IC-03) |
+| SP-04 | Incomplete Git clone URL `git clone https://github.com` | L626 | Badge docs style only; to be written properly at Phase 13 |
+| SP-05 | Package entry points mismatch: `"main": "dist/core/index.js"` / `"types": "dist/core/index.d.ts"` vs `rootDir: "./"` mirror emit (actual: `dist/src/core/…`) | L386–387 vs L435 + L444 | Blocks `npm` packaging (`require('dess-email-shield')` would 404); L391 (`dist/standalone/server.js`) is consistent with mirror emit |
+| SP-06 | LaTeX remnants in code-adjacent prose (`$\rightarrow$`, `$\ge$`) | L331–333, L345, L551–552, L563, L568, L821, L888 | Pure-Markdown noise; never copy into TS/JSON/SQL; docs write real arrows (→) at Phase 13 |
+| SP-07 | Leftover conversation at end of blueprint: final line asks a prior assistant to start generating files | L893–895 | Confirms chat-export provenance; excluded from "shipped" spec words; blueprint stays as-is by policy |
+| SP-08 | "Offline-Capable" headline overstates: `100% Self-Hosted, Offline-Capable` + `No external HTTP calls…` while Stages 3 (DNS) and 4 (SMTP) are inherently networked; sync is background-networked | L7, L40 vs L92–99, L112–125, §13 | Official wording must say: blocklists + lexical heuristics + ASN lookups + scoring run fully offline; DNS probes, SMTP probes, and list sync require network (see 2 table and IC-06) |
+
+Informational (no action needed): flowchart box borders drift out of alignment L105–148; cosmetic only.
+
+---
+
+## 5. Implementation Corrections (APPROVED — operator directives, 2026-11-10)
+
+Corrections apply to **newly implemented work**; the blueprint is never edited.
+
+### 5.1 IC-01 — DESS naming in all newly implemented code — APPROVED
+Every new file, identifier, config key, database name, env key, probe prefix, and log tag uses the §1.2 locked values. The 68 old-name references identified in the audit are blueprint-bound and remain as-is there. Old-name tokens ("dress") never appear in new code except inside the immutable blueprint document itself.
+
+### 5.2 IC-02 — SMTP HELO configuration — APPROVED
+Production SMTP probing requires a **valid, operator-supplied hostname with a matching PTR record** (plain hostname; no scheme, no path). Concretely:
+- `.env.example` ships a harmless RFC 6761 placeholder (`DESS_SMTP_HELO_DOMAIN=example.invalid`) with an explicit REPLACE comment — never the blueprint's broken `://yourdomain.com` value and never a "plausible" domain that implies a real operator.
+- `standalone/env.ts` must validate that `DESS_SMTP_HELO_DOMAIN` matches a sane single-label/FQDN hostname pattern, and must warn/refuse (final behavior: OD-04) when SMTP probing is enabled but HELO is unset/invalid.
+- Contradictory blueprint defaults (L259 `mail.localhost` vs L758 `://yourdomain.com`) are superseded by this rule.
+
+### 5.3 IC-03 — Do not invent threat-intelligence URLs — APPROVED
+No plausible-looking raw.githubusercontent URLs are fabricated to "repair" SP-03. The six projects named by the blueprint (§13) — `ivolo/disposable-email-domains`, the `disposable` list, `wesbos/burner-email-providers`, `andreis/disposable-email-domains`, `7c/fakefilter`, `martenson/disposable-email-domains` — are recorded as **candidate project names only**; their real repository/file paths must be re-derived, verified, and pinned (OD-02).
+
+### 5.4 IC-04 — Verify every external intelligence source before adoption — APPROVED
+Adoption protocol for `src/core/sync/sources.ts`: for each candidate list record (a) canonical repository URL, (b) actual data-file path/format, (c) license (SPDX id + compatibility verdict), (d) last-updated/last-checked date, (e) small local smoke-fetch sample, before codifying it. Unverified lists are never wired into the synchronizer.
+
+### 5.5 IC-05 — Resolve TypeScript package-output paths before publishing — APPROVED
+Chosen mechanism (delegated); recorded as the plan of record, subject to operator review at the commit gate:
+- `tsconfig.json` keeps the blueprint structure (`rootDir: "./"`, `outDir: "./dist"`, strict, ES2022, NodeNext, declaration, sourceMap) ⇒ **mirror emit**: `dist/src/…`, `dist/standalone/…`, `dist/scripts/…`.
+- `package.json` entry points corrected to the actual mirrored output:
+  - `"main": "dist/src/core/index.js"`
+  - `"types": "dist/src/core/index.d.ts"`
+- `start:prod` (`node dist/standalone/server.js`) is already consistent with the mirror emit — no change needed.
+- Build will be validated (`npm run build`) as soon as the first real TypeScript sources land (Phase 4 onward); the config is expected to pass because include-exclude were matched to the blueprint's unit layout.
+
+### 5.6 IC-06 — Distinguish offline vs network-dependent checks — APPROVED
+The framework is documented in the §2 stage table and restated in verification result semantics:
+- **Offline-only stages/steps:** syntax & normalization; RAM blocklist/allowlist lookups; lexical heuristics; local SQLite velocity counters; ASN-of-IP lookup; risk aggregation, auto-ban, audit writes.
+- **Network-dependent:** DNS MX/A/SPF/DMARC resolution (Stage 3); SMTP catch-all probing (Stage 4); background list synchronization.
+- **Rule of interpretation for the project:** "offline-capable" = the offline stage subset still runs and returns `isValid` on local evidence when network is unavailable; engine docs must label both sets (feedback semantics for degraded results: OD-17).
+
+### 5.7 Approved-Decision Ledger (newly approved — separated from §3 originals, never ratified by omission)
+
+| ID | Approved decision | Source |
+|---|---|---|
+| AD-01 | Naming conventions locked per §1.2 | Operator directive (Phase 0) |
+| AD-02 | Master blueprint immutable; this record is the authoritative decision source | Operator directive (Phase 0) |
+| AD-03 | Implementation corrections IC-01…IC-06 approved as written | Operator directive (Phase 0) |
+| AD-04 | Roadmap v2 (§8.1) approved, superseding v1 numbering with unchanged scope | Operator directive (bootstrap) |
+| AD-05 | Phase 1 bootstrap authorized and executed verbatim (§8.2) | Operator directive (bootstrap) |
+| AD-06 | Entry-point mechanism per §5.5: `rootDir "./"` mirror emit + corrected `main`/`types` | Delegated implementation choice; subject to commit-gate review |
+| AD-07 | Bootstrap manifest version `0.1.0` (pre-release); `1.0.0` reserved for the Phase 13 release | Delegated implementation choice |
+| AD-08 | `.env.example` ships RFC 6761 placeholder `example.invalid` for HELO (IC-02); never a plausible real-looking domain | Delegated implementation choice |
+| AD-09 | First Git commit is gated on operator review of generated files; staging only until approval | Operator directive ("first commit after reviewing generated files") |
+| AD-10 | Node.js minimum version `>=22.12.0` (recorded in `package.json` `engines`); supersedes blueprint EX-05's `Node v20+` floor going forward under the forward-only policy (blueprint untouched; §2 still describes the blueprint's original design) | Operator directive (2026-11-10); chosen for compatibility with the selected dependency engines—`better-sqlite3@13` (requires ≥22) and `vitest@5` (requires ^22.12.0) |
+
+---
+
+## 6. Architectural Risks (recorded; mitigation decisions open where noted)
+
+| ID | Risk | Description | Mitigation direction (proposal, not approved) | Status |
+|---|---|---|---|---|
+| RT-01 | False-positive email blocking | Small businesses on VPS-hosted mail, missing SPF/DMARC, or catch-all MX can score ≥ 70 and be wrongly blocked; enterprise `−40` bonus only exempts known big providers (EX-14/EX-17). | Publish weights/tuning plan; monitoring; allowlist precedence (EX-15 ⇒ allowlist-first). OD-12 | Accepted design risk |
+| RT-02 | SMTP reputation & outbound Port 25 | Most clouds block outbound 25 by default; probing from production IPs can be flagged as suspicious; blueprint's circuit breaker (EX-12) limits damage but does not remove reputation exposure. | Dedicated egress IP; conservative default (OD-04); keep "no DATA" invariant hard. | Accepted; countermeasure = circuit breaker (EX-12); default posture decision OD-04 |
+| RT-03 | Native `better-sqlite3` portability | Compiled native addon needs matching Node ABI; breaking the "copy-paste `src/core/` into any app" claim on hosts without build tooling. | Prefer prebuilt binaries; pin compilable toolchain; consider WASM SQLite fallback later. OD-06/OD-14 | Known tension |
+| RT-04 | SQLite synchronous execution & concurrency | `better-sqlite3` runs synchronously inside the event loop; Stage-5 counters and Stage-6 audit writes execute per verification → under heavy load, writes serialize; WAL mitigates but does not eliminate. | Keep statements prepared; accept WAL; batching/in-MEM counters later if profiling demands; document latency floor. OD-14 | Planned for hardening |
+| RT-05 | Threat-intel source availability & licensing | Open-source burner lists can die, relicense, or rate-limit; SP-03 shows the drafted URLs are unusable. | IC-04 protocol; persist last-good lists in SQLite; graceful staleness. OD-02 | Open |
+| RT-06 | ASN database licensing & updates | MaxMind EULA forbids committing `.mmdb` to the repo (L794); requires free license key; refresh cadence unspecified in blueprint. | `MAXMIND-ASN-FILE.md` guidance + `scripts/fetch-asn.ts`; document EULA; define refresh policy. OD-18 | Open |
+| RT-07 | Database persistence, WAL sidecars & backups | WAL mode creates `dess.sqlite-wal` / `-shm` siblings needing same-directory write permissions; 30-day audit purge (EX-24) exists but no backup/restore/DR procedure is spec'd. | Directory permission checks at boot (standalone/env.ts); backup policy decision. OD-07 | Open |
+| RT-08 | Operational security of standalone API | Single shared `x-api-key` (EX-22) is the only auth; no TLS, rate limiting, or admin-separation specified. | TLS/reverseproxy posture, per-key scopes, admin network ACL. OD-05 | Open |
+
+---
+
+## 7. Original Repository Structure (blueprint §4, implementation-facing names)
+
+Tree of **intended implementation** (DESS naming applied to implementation-facing names; blueprint keeps `dress-email-shield/` and `dress.sqlite` internally, untouched):
+
+```text
+dess/                                       # repository root (was "dress-email-shield/" in blueprint)
+├── DESS_Master_Architecture_Blueprint.md   # [Existing, IMMUTABLE] master specification (workspace artifact; not part of shipped npm package)
+├── DESS_DECISIONS.md                       # [Created Phase 0] this decision record (shipped doc)
+├── README.md                               # Main project overview, architecture, & quickstart (Phase 13)
+├── PORTABLE-HELPER.md                      # How to embed src/core/ into any app (Phase 13)
+├── MAXMIND-ASN-FILE.md                     # How to obtain & place GeoLite2-ASN.mmdb (Phase 13)
+├── LICENSE                                 # MIT (EX-26)
+├── package.json                            # ✅ Created Phase 1 ("dess-email-shield", corrected dist entry points)
+├── tsconfig.json                           # ✅ Created Phase 1 (strict ES2022 NodeNext mirror-emit)
+├── .gitignore                              # ✅ Created Phase 1 (node_modules, dist, .env, *.sqlite*, *.mmdb, logs)
+├── .env.example                            # ✅ Created Phase 1 (DESS_* keys; .invalid HELO placeholder per IC-02)
+│
+├── scripts/                                # Ops utilities (Standalone-only) — .gitkeep ✅, sources land in later phases
+│   ├── fetch-asn.ts                        # Downloads & extracts GeoLite2-ASN.mmdb via license key
+│   └── seed-mx-intel.ts                    # Batch-resolves MX IPs for seed domains to pre-warm DB
+│
+├── standalone/                             # DELETE for portable mode — .gitkeep ✅
+│   ├── server.ts                           # Fastify REST API (POST /v1/verify, /v1/admin/*, /health)
+│   ├── cli.ts                              # Terminal CLI (`npm run check -- user@domain.com`)
+│   └── env.ts                              # Standalone env loader & validator (validates IC-02 HELO)
+│
+├── src/
+│   └── core/                               # COPY-PASTE FOLDER for portable mode (EX-04)
+│       ├── data/                           # .gitkeep ✅ — local static & offline binary assets
+│       │   ├── GeoLite2-ASN.mmdb           # [Operator-provided; gitignored] offline MaxMind ASN DB
+│       │   ├── dess.sqlite                 # [Auto-created; gitignored] embedded SQLite DB
+│       │   └── seed-domains.txt            # Bundled starter list (~5,000 burner domains; OD-03)
+│       ├── db/                             # .gitkeep ✅
+│       │   ├── schema.sql                  # SQLite DDL (EX-21)
+│       │   └── local-store.ts              # better-sqlite3 conn + RAM Sets (EX-06/07)
+│       ├── engine/                         # .gitkeep ✅
+│       │   ├── pipeline.ts                 # Stage 1–6 orchestration + auto-ban (Stage 6)
+│       │   ├── normalizer.ts               # Stage 1 (EX-09)
+│       │   ├── dns-intel.ts                # Stage 3 (EX-10)
+│       │   ├── smtp-prober.ts              # Stage 4 (EX-11/12)
+│       │   └── heuristics.ts               # Stage 5 (EX-15/16)
+│       ├── sync/                           # .gitkeep ✅
+│       │   ├── sources.ts                  # Verified intel URLs (IC-03/04, OD-02)
+│       │   └── list-updater.ts             # Background fetcher, atomic RAM swap (EX-19)
+│       └── utils/                          # .gitkeep ✅
+│           ├── timeout.ts                  # `withTimeout()` / AbortController wrappers
+│           └── logger.ts                   # `[DESS]`-prefixed pluggable logger
+└── tests/                                  # .gitkeep ✅
+    ├── normalizer.test.ts                  # Gmail dots, +aliases, subdomains, invalid syntax
+    ├── heuristics.test.ts                  # Shannon entropy & random-string detection
+    └── pipeline.test.ts                    # End-to-end with mocked DNS/SMTP (EX-27)
+```
+
+Filename deltas vs blueprint: root `dress-email-shield/ → dess (existing directory)`; `dress.sqlite → dess.sqlite`; everything else identical. Deviations from shipped-of-record: the two Markdown decision/spec documents exist at the root from the start and will ship.
+
+---
+
+## 8. Implementation Roadmap
+
+### 8.1 Roadmap v2 (APPROVED — operator directive "Updated execution order", 2026-11-10; supersedes roadmap v1 numbering, scope unchanged)
+
+| Phase | Work | Status |
+|---|---|---|
+| **0** | Architecture normalization; this decision record; naming locked; problems logged | ✅ COMPLETE (2026-11-10) |
+| **1** | Project Bootstrap & Development Environment: `git init`, `npm init -y`, runtime deps, dev deps, `npx tsc --init` | ✅ EXECUTED this session (see AD-09: no commit yet — awaiting review) |
+| **2** | TypeScript configuration and dependencies: `tsconfig.json` (strict ES2022 NodeNext), corrected entry points, deps locked in `package.json`/`package-lock.json` | ✅ EXECUTED this session (config complete; `npm run build` validation deferred to first real source — Phase 4) |
+| **3** | Repository folder structure: full §7 skeleton with `.gitkeep` placeholders | ✅ EXECUTED this session |
+| **4** | Database and storage: `schema.sql`, `local-store.ts`, RAM caches, seed loader, retention (EX-06/07/18/21/24) | PENDING |
+| **5 +** | Detection engine and remaining modules, ordered as: normalizer + unit tests → dns-intel (+utils) → smtp-prober → heuristics → risk scoring/aggregation+auto-ban (pipeline, index) → sync (sources/list-updater, IC-03/04) → standalone (env/server/cli) & ops scripts → portable integration guide → test matrix & hardening → docs & release | PENDING |
+
+### 8.2 Phase 1 directive (VERBATIM commands executed)
+
+Authorized command list, executed in order on 2026-11-10:
+
+1. `git init` → initialized at `/home/hasan/flux/dess` (default branch `master`; **renamed to `main` in the 2026-11-10 pre-commit audit — resolves OD-19**).
+2. `npm init -y` → placeholder manifest (immediately superseded by the curated manifest).
+3. `npm install better-sqlite3 dotenv fastify maxmind tar tldts` → 62 packages, **0 vulnerabilities**.
+4. `npm install -D typescript tsx vitest @types/node @types/better-sqlite3` → 43 packages, **0 vulnerabilities**.
+5. `npx tsc --init` → default config generated; **replaced** with the curated §5.5 configuration.
+
+Additional setup per directive (✅ = done, this session):
+- ✅ `package.json` with DESS metadata & scripts (`build`, `start`, `start:prod`, `check`, `download:asn`, `seed:mx`, `test`).
+- ✅ Strict TypeScript; ES2022 + NodeNext; `rootDir "./"` / `outDir "./dist"`; corrected entry points (IC-05).
+- ✅ `.gitignore` (node_modules, dist, `.env`, `*.sqlite*`, `*.mmdb`, logs, OS noise).
+- ✅ `.env.example` (DESS_* keys; IC-02 HELO placeholder).
+- ✅ Initial §7 folder skeleton (`src/core/{data,db,engine,sync,utils}`, `standalone/`, `scripts/`, `tests/`) with `.gitkeep`.
+- ⬜ Git local repository **first commit** — deliberately **not executed**: directive says "first commit after reviewing generated files". All work is staged (`git add -A`); awaiting review (§9/AD-09).
+
+### 8.3 Resolved dependency versions (actuals at install time; blueprint ranges were drafts)
+
+| Package | Blueprint draft | Installed (2026-11-10, caret ranges) |
+|---|---|---|
+| `better-sqlite3` | ^11.5.0 | **13.0.3** |
+| `dotenv` | ^16.4.5 | **18.0.10** |
+| `fastify` | ^5.0.0 | 5.12.8 |
+| `maxmind` | ^4.3.21 | **5.0.8** |
+| `tar` | ^7.4.3 | 7.5.22 |
+| `tldts` | ^6.1.54 | **7.4.19** |
+| `typescript` | ^5.6.3 | **7.0.2** |
+| `tsx` | ^4.19.1 | 4.23.15 |
+| `vitest` | ^2.1.3 | **5.1.0** |
+| `@types/node` | ^22.7.5 | 26.6.6 |
+| `@types/better-sqlite3` | ^7.6.11 | 9.6.0 |
+| `@types/tar` | ^6.1.13 | **omitted** (per Phase 1 directive dev-dep list; revisit if `scripts/fetch-asn.ts` needs tar types — OD-15 note) |
+
+---
+
+## 9. Open Decisions
+
+Nothing in this section is silently converted into an approved decision. Every item awaits explicit research or approval; blocking phase noted.
+
+| ID | Open question | Why it matters | Blocks |
+|---|---|---|---|
+| OD-01 | ~~Entry-point fix strategy~~ | **RESOLVED this session** via §5.5 (IC-05) mechanism: `rootDir "./"` mirror emit + corrected `main`/`types`. Build confirmation scheduled at Phase 4 (first real sources). | — (build validation pending Phase 4) |
+| OD-02 | Final threat-intel source set: the 6 named projects (§13) require full IC-04 verification; "15+" claim unreconciled; which additional lists (if any) to adopt | `sources.ts` correctness; SP-03 repair without fabrication | Phase 5+ (sync) |
+| OD-03 | Seed-domain list provenance, licensing, refresh policy, and exact size ("~5,000" is unverifiable) | Legal exposure; offline first-run completeness | Phase 4 |
+| OD-04 | SMTP probe default state (`enableSmtpProbe` default `true` in blueprint) & exact failure behavior when `DESS_SMTP_HELO_DOMAIN` is unset/invalid (hard-refuse vs warn-and-disabling) | Safety/reputation posture aligned with IC-02 | Phase 5+ (standalone env) |
+| OD-05 | Standalone API hardening: TLS termination/reverse-proxy stance, rate limiting, admin-endpoint network exposure (separate key? localhost-only?) | RT-08 | Phase 5+ / Phase 12 |
+| OD-06 | Deployment targets & CI matrix: exact Node versions tested, OS matrix for `better-sqlite3` prebuilds. *(Minimum Node floor RESOLVED via AD-10: `>=22.12.0`, 2026-11-10 — local Node v22.23.1 satisfies it; only the CI/OS matrix remains open; no unrelated deployment question is closed by this.)* | RT-03 | Phase 12 |
+| OD-07 | Backup/DR for `dess.sqlite`: schedule, tooling (`sqlite3 .backup` vs file copy incl. WAL frames), offsite/export shape | RT-07 | Phase 12 |
+| OD-08 | CI/CD & lint/format tooling (GitHub Actions? ESLint/Prettier?) — absent from blueprint | Reproducible quality gates | Phase 12 |
+| OD-09 | Versioning & release tagging: bootstrap manifest carries `0.1.0` (pre-release); blueprint targets v1.0.0 at Phase 13 — confirm final & GitHub publishing flow | Manifest truth | Phase 13 |
+| OD-10 | Whether anything besides this record ever mirrors blueprint errata (currently: NO retro-edits of the blueprint, per immutability directive) | Single-source-of-truth policy | — (resolved-policy; listed for visibility) |
+| OD-11 | Test coverage targets & DNS/SMTP mocking strategy (Vitest module-mocking vs low-level socket stubs) | Test robustness for networked stages | Phase 4+ (unit tests) |
+| OD-12 | Ratify/tune risk weights & thresholds as-is (EX-16/EX-17/EX-15) or adjust after calibration data | RT-01 | Phase 5+ / Phase 12 |
+| OD-13 | Long-term portable distribution mechanism: copy-paste `src/core/` (blueprint EX-01/EX-28) vs npm subpath exports of the published package | Developer experience vs the copy-paste promise | Phase 5+ (docs) |
+| OD-14 | SQLite tuning details: `busy_timeout`, prepared-statement caching, possible write batching for velocity counters | RT-04 | Phase 4 / Phase 12 |
+| OD-15 | TypeScript/dependency major confirmation: *(Node-floor aspect RESOLVED via AD-10 — `>=22.12.0` adopted to retain `better-sqlite3@13` and `vitest@5`; engine conflict from the pre-commit audit is closed)*. Remaining open: TypeScript 7 (native compiler; blueprint draft was ^5.6.3) vs pinning; advanced majors `maxmind` 5, `dotenv` 18, `tldts` 7; `@types/tar` omission revisited when `scripts/fetch-asn.ts` is built. | Compiler/ABI behavior; first real compile will smoke-test | Phase 2 (validation) → Phase 5 |
+| OD-16 | Reconstruction scope for blueprint §2 ("Locked Architectural Decisions", SP-01): rebuild verbatim here in this record, or simply reference this §3 | Documentation completeness | Phase 13 (docs) |
+| OD-17 | Degraded-result semantics when DNS unreachable (which `VerificationResult` fields/nullopts encode it; no new API surface claimed) | IC-06 follow-through | Phase 5 (types) |
+| OD-18 | `GeoLite2-ASN.mmdb` refresh cadence (scheduled automated refresh vs operator re-running `npm run download:asn`) and EULA-compliance workflow documented in `MAXMIND-ASN-FILE.md` | RT-06; MaxMind registration is a third-party prerequisite even though the key is free | Phase 5 (dns-intel) / Phase 12 |
+| OD-19 | ~~Default branch name~~ — RESOLVED (2026-11-10): branch renamed `master` → `main` via `git branch -m` during the pre-commit audit | Repo convention only | — |
+
+---
+
+## 10. Change History
+
+| Date | Decision | Reason | Status |
+|---|---|---|---|
+| 2026-11-10 | Initial repository audit executed (inspection-only) | Establish a verified baseline before any changes | COMPLETE |
+| 2026-11-10 | **Phase 0:** this decision record created; naming conventions locked (AD-01); blueprint declared immutable (AD-02); implementation corrections IC-01…IC-06 approved (AD-03) | Operator directive | COMPLETE |
+| 2026-11-10 | Roadmap v1 (Phases 0–13 detailed breakdown) recorded | Operator planning evolution | SUPERSEDED (v2) |
+| 2026-11-10 | "Proper Node.js + TypeScript project initialization" approved; dedicated Phase 1 (Project Bootstrap & Development Environment) added with explicit command list; updated execution order adopted as roadmap v2 (AD-04) | Operator directive | COMPLETE |
+| 2026-11-10 | **Phase 1 executed:** `git init`, `npm init -y`, runtime deps installed (62 packages, 0 vulnerabilities), dev deps installed (43 packages, 0 vulnerabilities), `npx tsc --init` + curated config (AD-05) | Authorized command list | EXECUTED — awaiting review |
+| 2026-11-10 | **Phase 2 executed:** curated `tsconfig.json` (strict, ES2022, NodeNext, `rootDir "./"` / `outDir "./dist"`); `package.json` with DESS metadata, scripts, corrected entry points (AD-06); actual dependency versions resolved (§8.3; drift vs blueprint drafts logged → OD-15) | Part of bootstrap directive | EXECUTED — awaiting review |
+| 2026-11-10 | **Phase 3 prefix executed:** full §7 folder skeleton with `.gitkeep` placeholders | Part of "Additional setup" | EXECUTED — awaiting review |
+| 2026-11-10 | **Commit gate armed:** all artifacts staged (`git add -A`); first commit deliberately held pending operator review (AD-09) | "First commit after reviewing generated files" | PENDING operator review |
+| 2026-11-10 | **Pre-commit audit executed:** branch renamed `master` → `main` (OD-19 resolved, no commit); staged set verified clean (15 files; no secrets, no generated output; lock↔manifest exact match; TS18003 empty-project build explained) | Operator directive | COMPLETE — commit still gated |
+| 2026-11-10 | **Node.js minimum version approved: `>=22.12.0` (AD-10)** — recorded in `package.json` `engines`; implementation floor supersedes blueprint's `Node v20+` (EX-05) going forward; blueprint untouched; related OD-06/OD-15 partially resolved (Node-floor aspect only) | Engine constraints of selected majors: `better-sqlite3@13` (≥22) and `vitest@5` (^22.12.0) | APPROVED |
+| 2026-11-10 | Lockfile synchronized with the new engines declaration via `npm install --package-lock-only --ignore-scripts`; verified: only the lockfile root `engines` line changed, all dependency versions identical in manifest, lockfile and `node_modules`; 0 vulnerabilities | Keep manifest/lock in agreement | EXECUTED |
+| — | Open decisions: OD-02…OD-09, OD-11…OD-18 remain open; OD-01 & OD-19 resolved; OD-06/OD-15 partially resolved by AD-10 (Node floor only) | Require research or explicit approval | OPEN |
+
+---
+
+✅ **Phase 0 & the authorized Phase 1/2/3 prefix work are complete and staged. Waiting on operator review; the first Git commit is a deliberate hold — not an omission.**
+

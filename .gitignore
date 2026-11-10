@@ -1,0 +1,28 @@
+# --- Dependencies -------------------------------------------------------------
+node_modules/
+
+# --- Build output -------------------------------------------------------------
+dist/
+*.tsbuildinfo
+
+# --- Environment secrets ------------------------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- DESS embedded SQLite databases (auto-created at runtime) ------------------
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+
+# --- Offline binary databases (operator-provided; never commit) ---------------
+*.mmdb
+
+# --- Logs ---------------------------------------------------------------------
+npm-debug.log*
+*.log
+
+# --- OS / editor noise --------------------------------------------------------
+.DS_Store
+Thumbs.db
