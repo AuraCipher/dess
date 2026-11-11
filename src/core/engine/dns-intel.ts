@@ -156,6 +156,14 @@ export interface DnsInspectionResult {
   asnDatabaseAvailable: boolean;
   asnNumber: number | null;
   asnOrg: string | null;
+  /**
+   * Build epoch (Unix ms) of the GeoLite2-ASN database used for this
+   * inspection, when the reader exposes it (mmdb-lib metadata). Null when
+   * it cannot be established — never a fabricated value. Consumers (the
+   * intelligence store) use it to detect ASN data that predates an MMDB
+   * update and may need re-evaluation.
+   */
+  asnDatabaseBuildEpoch: number | null;
   /* Meta */
   latencyMs: number;
   /** Non-fatal diagnostics for this inspection (never fatal, never thrown). */
@@ -336,6 +344,7 @@ export class DnsIntel {
   private readonly onDiagnostic: (message: string) => void;
   private initPromise: Promise<void> | null = null;
   private asnReader: AsnReaderLike | null = null;
+  private asnBuildEpoch: number | null = null;
   private asnAvailable = false;
   private asnDiagnosticEmitted = false;
   private closed = false;
@@ -508,6 +517,7 @@ export class DnsIntel {
       asnDatabaseAvailable: this.asnAvailable,
       asnNumber,
       asnOrg,
+      asnDatabaseBuildEpoch: this.asnBuildEpoch,
       latencyMs: Date.now() - startedAt,
       errors,
     };
@@ -526,8 +536,14 @@ export class DnsIntel {
     try {
       this.asnReader = await this.asnLoader(this.mmdbPath);
       this.asnAvailable = true;
+      // Record the MMDB build epoch when the reader exposes real metadata;
+      // never invent a version (DI mocks without metadata simply yield null).
+      const metadata = (this.asnReader as { metadata?: { buildEpoch?: unknown } }).metadata;
+      const epoch = metadata?.buildEpoch;
+      this.asnBuildEpoch = epoch instanceof Date && Number.isFinite(epoch.getTime()) ? epoch.getTime() : null;
     } catch (err) {
       this.asnReader = null;
+      this.asnBuildEpoch = null;
       this.asnAvailable = false;
       if (!this.asnDiagnosticEmitted) {
         this.asnDiagnosticEmitted = true;
@@ -621,6 +637,7 @@ function emptyResult(domain: string): DnsInspectionResult {
     asnDatabaseAvailable: false,
     asnNumber: null,
     asnOrg: null,
+    asnDatabaseBuildEpoch: null,
     latencyMs: 0,
     errors: [],
   };

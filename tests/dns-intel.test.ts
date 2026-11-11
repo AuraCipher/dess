@@ -683,6 +683,36 @@ describe('D. Offline ASN intelligence', () => {
     await engine.inspectDomain('example.com');
     expect(loaderCalls).toHaveLength(1);
   });
+
+  it('exposes the MMDB build epoch when the reader provides real metadata (Phase 5C)', async () => {
+    const reader = new MockReader(new Map([['198.51.100.7', { asn: 64496, org: 'Example Hosting, Inc.' }]]));
+    // Real mmdb-lib readers expose metadata.buildEpoch as a Date; the mock
+    // attaches the same shape so the engine can read it reflectively.
+    (reader as unknown as { metadata: { buildEpoch: Date } }).metadata = { buildEpoch: new Date(1_700_000_000_000) };
+    const { engine } = buildEngine({
+      buildResolver: () =>
+        new MockResolver((method, name) => {
+          if (method === 'resolveMx') return ok([{ exchange: 'mail.example.net', priority: 10 }]);
+          if (method === 'resolve4' && name === 'mail.example.net') return ok(['198.51.100.7']);
+          return undefined;
+        }),
+      reader,
+    });
+    const result = await engine.inspectDomain('example.com');
+    expect(result.asnNumber).toBe(64496);
+    expect(result.asnDatabaseBuildEpoch).toBe(1_700_000_000_000);
+  });
+
+  it('reports asnDatabaseBuildEpoch as null when no metadata exists — never invented (Phase 5C)', async () => {
+    const { engine } = buildEngine({
+      buildResolver: () => new MockResolver(() => undefined),
+      reader: new MockReader(new Map()), // mock without metadata
+    });
+    const inspected = await engine.inspectDomain('example.com');
+    expect(inspected.asnDatabaseBuildEpoch).toBeNull();
+    const invalid = await engine.inspectDomain('bad-domain');
+    expect(invalid.asnDatabaseBuildEpoch).toBeNull();
+  });
 });
 
 /* ------------------------------------------------------------------ */

@@ -21,16 +21,28 @@
  *   - 30-day verification-log retention: parameterized DELETE + daily
  *     unreferenced timer with an overlap guard; the timer is stopped on
  *     close() and can never keep the Node.js process alive.
+ *   - Phase 5C: persistent domain intelligence — the `domain_intelligence`
+ *     table (database-first lookups, per-section TTL expiry, last-known-good
+ *     preservation under degraded/unavailable refreshes), the
+ *     `intelligence_sources` registry + sync history, additive blocklist /
+ *     allowlist bulk imports, and explicitly-callable maintenance
+ *     (statistics, integrity check, WAL-aware online backup, purge with
+ *     grace). Intelligence operations read SQLite directly and never touch
+ *     the four hot-path RAM Sets; no extra caching layer is introduced.
  *
- * Phase 4 scope ONLY. Explicitly out of scope: email normalization, DNS
- * resolution, ASN lookups, SMTP probing, risk scoring, auto-ban logic,
- * threat-intelligence synchronization, API/CLI surfaces.
+ * Phase 4 + Phase 5C scope. Explicitly out of scope: email normalization,
+ * DNS/ASN/SMTP execution (the store only PERSISTS inspection results;
+ * refreshDomainIntelligence() takes the engine as an injected callback),
+ * risk scoring, auto-ban logic, threat-intelligence fetching (sources are
+ * registered metadata only — no providers/URLs are invented, OD-02/OD-03
+ * stay open), API/CLI surfaces.
  */
 
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isIP } from 'node:net';
 import Database from 'better-sqlite3';
+import type { DnsInspectionResult, DnsQueryStatus, MxRecordInfo } from '../engine/dns-intel';
 
 /* ------------------------------------------------------------------ */
 /* Locked project constants                                            */
@@ -84,6 +96,12 @@ export interface LocalStoreOptions {
   retentionIntervalMs?: number;
   /** Auto-seed blocked_domains from the seed file when the table is empty (blueprint §5 item 11). Default: true. */
   autoSeedIfEmpty?: boolean;
+  /**
+   * Per-field TTL policy for domain intelligence (Phase 5C). Partial: every
+   * missing field keeps its DEFAULT_INTELLIGENCE_TTL value. All values must
+   * be positive integers (milliseconds).
+   */
+  intelligenceTtl?: Partial<IntelligenceTtlConfig>;
 }
 
 /** Row counts for the five EX-21 tables. */
@@ -147,6 +165,262 @@ export interface DomainVerdict {
 export interface AsnMetadata {
   asnNumber?: number | null;
   asnOrg?: string | null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 5C types: domain intelligence, sources, maintenance           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Per-field TTL policy for persisted domain intelligence (§6: different
+ * information has different lifetimes). All values are positive integers
+ * in milliseconds. The `overallMs` cap bounds the DNS-side freshness
+ * window (`expires_at`); ASN data expires independently (`asn_expires_at`)
+ * because it is bound to the resolved IP and the MMDB build.
+ */
+export interface IntelligenceTtlConfig {
+  /** MX records, MX hosts and the primary MX hostname. */
+  mxMs: number;
+  /** Domain A records. */
+  aMs: number;
+  /** SPF presence flag. */
+  spfMs: number;
+  /** DMARC presence flag. */
+  dmarcMs: number;
+  /** Cap for the overall DNS-side freshness window (expires_at). */
+  overallMs: number;
+  /** ASN data (independent: IP- and MMDB-build-bound). */
+  asnMs: number;
+}
+
+/** Implementation defaults (rationale in DESS_DECISIONS.md §8.7; OD-14-style tuning stays open). */
+export const DEFAULT_INTELLIGENCE_TTL: Readonly<IntelligenceTtlConfig> = {
+  mxMs: 7 * MS_PER_DAY,
+  aMs: 3 * MS_PER_DAY,
+  spfMs: 7 * MS_PER_DAY,
+  dmarcMs: 7 * MS_PER_DAY,
+  overallMs: 7 * MS_PER_DAY,
+  asnMs: 30 * MS_PER_DAY,
+};
+
+/** Last inspection outcome stored verbatim on the record. */
+export type StoredDnsStatus = 'ok' | 'degraded' | 'unavailable';
+
+/** Stored last-refresh outcome; the LOOKUP state is computed in getDomainIntelligence(). */
+export type StoredIntelligenceStatus = 'fresh' | 'degraded' | 'unavailable';
+
+/**
+ * Computed lookup state (Phase 5C status model; §3/§4). Precedence:
+ * UNAVAILABLE (no usable data) > STALE (validity period passed) >
+ * DEGRADED (fresh data, last refresh partially failed) > FRESH; a missing
+ * row is NEVER_CHECKED.
+ */
+export type DomainIntelligenceState = 'FRESH' | 'STALE' | 'DEGRADED' | 'UNAVAILABLE' | 'NEVER_CHECKED';
+
+/** Per-DNS-section expiry timestamps (Unix ms). Absent keys ⇒ section unknown. */
+export interface SectionExpiries {
+  mx?: number;
+  a?: number;
+  spf?: number;
+  dmarc?: number;
+}
+
+/** One persisted domain-intelligence record (mirrors a domain_intelligence row). */
+export interface DomainIntelligenceRecord {
+  id: number;
+  domain: string;
+  /** Normalized, deterministically sorted records (Null MX kept as "."). */
+  mxRecords: MxRecordInfo[];
+  /** Real MX hostnames only — the Null MX "." entry is not a hostname. */
+  mxHosts: string[];
+  primaryMxHost: string | null;
+  primaryMxIp: string | null;
+  primaryMxIps: string[];
+  /** Tri-state: null = unknown (indeterminate query) — never "confirmed absent". */
+  hasMx: boolean | null;
+  hasARecord: boolean | null;
+  usedARecordFallback: boolean;
+  /** RFC 7508 Null MX; null = unknown. */
+  nullMx: boolean | null;
+  hasSpf: boolean | null;
+  hasDmarc: boolean | null;
+  /** true when the last data-writing inspection had the ASN database available. */
+  asnDatabaseAvailable: boolean;
+  asnNumber: number | null;
+  asnOrg: string | null;
+  /** MMDB build epoch (Unix ms) used for the stored ASN hit; null = unknown, never invented. */
+  asnDatabaseBuildEpoch: number | null;
+  dnsStatus: StoredDnsStatus;
+  intelligenceStatus: StoredIntelligenceStatus;
+  /** Nullable until scoring is implemented (EX-17); owned by updateDomainIntelligence(). */
+  riskScore: number | null;
+  classification: string | null;
+  sectionExpiries: SectionExpiries;
+  firstSeenAt: number;
+  lastCheckedAt: number;
+  expiresAt: number;
+  asnExpiresAt: number | null;
+  lastSuccessfulCheckAt: number | null;
+  lastErrorAt: number | null;
+  lastError: string | null;
+  checkCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Result of getDomainIntelligence() — the database-first lookup contract (§4). */
+export interface IntelligenceLookup {
+  found: boolean;
+  /** The stored record; null when found === false. */
+  intelligence: DomainIntelligenceRecord | null;
+  /** Computed lookup state (alias of `status`, for readability). */
+  freshness: DomainIntelligenceState;
+  status: DomainIntelligenceState;
+  /** Record validity horizon (Unix ms); null when not found. */
+  expiresAt: number | null;
+  /** Time of the last inspection attempt (any outcome); null when not found. */
+  lastCheckedAt: number | null;
+  /** false only for FRESH lookups; true otherwise (including NEVER_CHECKED). */
+  shouldRefresh: boolean;
+  /**
+   * true when stored ASN data has outlived its own (longer) TTL while the
+   * DNS sections may still be fresh. Not part of the `status` precedence;
+   * callers may pass `force: true` to refreshDomainIntelligence() to
+   * re-evaluate it.
+   */
+  asnSectionExpired: boolean;
+}
+
+/** Explicit non-DNS metadata update (§5): operator/pipeline-owned fields. */
+export interface IntelligencePatch {
+  /** Integer 0–100 (EX-17) or null to clear. */
+  riskScore?: number | null;
+  /** Classification label (≤64 chars after trim) or null to clear. */
+  classification?: string | null;
+}
+
+/** Deterministic timestamp override (Unix ms) for tests; defaults to Date.now(). */
+export interface SaveIntelligenceOptions {
+  now?: number;
+}
+
+/** Options for getExpiredDomains() / getStaleDomains(). */
+export interface IntelligenceScanOptions {
+  now?: number;
+  /** Maximum number of domains returned; default: all. */
+  limit?: number;
+}
+
+/** Options for purgeDomainIntelligence(). */
+export interface PurgeIntelligenceOptions {
+  now?: number;
+  /** Grace period past expiry before a row is purgeable (default 30 days). */
+  graceMs?: number;
+}
+
+/** Counters for the additive bulk-import helpers (§7). */
+export interface BulkInsertStats {
+  /** Entries provided. */
+  provided: number;
+  /** Entries that passed validation (each occurrence counted). */
+  valid: number;
+  /** Entries rejected by validation (provided − valid); counted, never written. */
+  invalid: number;
+  /** Valid entries repeated within the input batch. */
+  duplicates: number;
+  /** Valid entries already persisted (first occurrence). */
+  alreadyPresent: number;
+  /** New rows written. */
+  inserted: number;
+}
+
+/** Registration spec for a threat-intelligence source (§8 — metadata only). */
+export interface IntelligenceSourceSpec {
+  /** Stable unique identifier; primary key. */
+  sourceId: string;
+  sourceName: string;
+  /** Optional URL. DESS invents no provider URLs (OD-02). */
+  sourceUrl?: string | null;
+  /** Free-form source kind (operator vocabulary; semantics open, OD-02/OD-03). */
+  sourceType: string;
+  /** Default: true. */
+  enabled?: boolean;
+  /** Default 'unverified' (OD-02). */
+  trustLevel?: string;
+  licenseInformation?: string | null;
+}
+
+export interface IntelligenceSourceRecord {
+  sourceId: string;
+  sourceName: string;
+  sourceUrl: string | null;
+  sourceType: string;
+  enabled: boolean;
+  trustLevel: string;
+  licenseInformation: string | null;
+  lastAttemptedAt: number | null;
+  lastSuccessfulSyncAt: number | null;
+  /** Running totals across all sync attempts; per-attempt numbers live in the history. */
+  importedCount: number;
+  rejectedCount: number;
+  sourceStatus: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** One synchronization attempt to record (§8). */
+export interface IntelligenceSourceSyncOutcome {
+  successful: boolean;
+  importedCount?: number;
+  rejectedCount?: number;
+  /** Free-form per-attempt status (e.g. 'ok' | 'failed' | 'partial'). */
+  syncStatus: string;
+  error?: string | null;
+}
+
+export interface IntelligenceSourceSyncRecord {
+  id: number;
+  sourceId: string;
+  attemptedAt: number;
+  successful: boolean;
+  importedCount: number;
+  rejectedCount: number;
+  syncStatus: string;
+  error: string | null;
+}
+
+/** Maintenance snapshot (§9). The intelligence status counts are STORED
+ * values (last refresh outcome), not computed lookup states. */
+export interface MaintenanceStatistics {
+  intelligence: {
+    total: number;
+    fresh: number;
+    degraded: number;
+    unavailable: number;
+    /** Rows holding a real ASN number. */
+    withAsn: number;
+    /** Rows with expires_at <= now (time-based STALE candidates). */
+    expired: number;
+  };
+  blocklists: { domains: number; mxHosts: number; mxIps: number };
+  allowlist: { domains: number };
+  sources: { total: number; enabled: number };
+  syncHistory: { total: number };
+  verificationLogs: number;
+  database: { bytes: number; journalMode: string };
+}
+
+/** Result of integrityCheck(). */
+export interface IntegrityCheckResult {
+  ok: boolean;
+  /** 'ok' or the joined integrity_check messages. */
+  message: string;
+}
+
+/** Result of backupDatabase(). */
+export interface DatabaseBackupResult {
+  destination: string;
+  bytes: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -224,6 +498,391 @@ function normalizeNotes(value: string | null | undefined): string | null {
 }
 
 /* ------------------------------------------------------------------ */
+/* Phase 5C validation helpers                                         */
+/* ------------------------------------------------------------------ */
+
+/**
+ * MX exchange hostnames may legitimately be single-label (e.g. "mailrelay")
+ * — unlike registrable domains, which require ≥2 labels. Intelligence MX
+ * host fields therefore use this lenient primitive.
+ */
+function isHostname(value: string): boolean {
+  if (value.length === 0 || value.length > MAX_DOMAIN_LENGTH) return false;
+  return value.split('.').every((label) => DOMAIN_LABEL_PATTERN.test(label));
+}
+
+function requireHostname(input: string, kind: string): string {
+  if (typeof input !== 'string') throw new TypeError(`${LOG_TAG} ${kind} must be a string`);
+  const normalized = input.trim().toLowerCase();
+  if (!isHostname(normalized)) throw new Error(`${LOG_TAG} invalid ${kind}: ${JSON.stringify(input)}`);
+  return normalized;
+}
+
+/** Deterministic timestamp override (tests); defaults to the current time. */
+function resolveNow(input: number | undefined, kind: string): number {
+  if (input === undefined) return Date.now();
+  if (!Number.isInteger(input) || input < 0) {
+    throw new Error(`${LOG_TAG} ${kind} must be a non-negative Unix-ms integer`);
+  }
+  return input;
+}
+
+function requireNonEmptyString(value: unknown, kind: string, maxLength: number): string {
+  if (typeof value !== 'string') throw new TypeError(`${LOG_TAG} ${kind} must be a string`);
+  const trimmed = value.trim();
+  if (trimmed.length === 0) throw new Error(`${LOG_TAG} ${kind} must be a non-empty string`);
+  if (trimmed.length > maxLength) throw new Error(`${LOG_TAG} ${kind} must not exceed ${maxLength} characters`);
+  return trimmed;
+}
+
+function requireNonNegativeInteger(value: unknown, kind: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+    throw new Error(`${LOG_TAG} ${kind} must be a non-negative integer`);
+  }
+  return value;
+}
+
+function requireStrictBoolean(value: unknown, kind: string): boolean {
+  if (typeof value !== 'boolean') throw new TypeError(`${LOG_TAG} ${kind} must be a boolean`);
+  return value;
+}
+
+/** Tri-state boolean boundary: null (or undefined) passes as "unknown". */
+function requireTriState(value: unknown, kind: string): boolean | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'boolean') throw new TypeError(`${LOG_TAG} ${kind} must be a boolean or null`);
+  return value;
+}
+
+function requireStringArray(value: unknown, kind: string): string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${LOG_TAG} ${kind} must be an array of strings`);
+  return value.map((entry) => {
+    if (typeof entry !== 'string') throw new TypeError(`${LOG_TAG} ${kind} must contain only strings`);
+    return entry;
+  });
+}
+
+function requireHostnameList(value: unknown, kind: string): string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${LOG_TAG} ${kind} must be an array`);
+  return value.map((entry) => requireHostname(entry as string, kind));
+}
+
+function requireIpList(value: unknown, kind: string): string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${LOG_TAG} ${kind} must be an array`);
+  return value.map((entry) => requireIp(entry as string, kind));
+}
+
+function requireMxRecordList(value: unknown): MxRecordInfo[] {
+  if (!Array.isArray(value)) throw new TypeError(`${LOG_TAG} mxRecords must be an array`);
+  const records: MxRecordInfo[] = [];
+  for (const entry of value) {
+    if (entry === null || typeof entry !== 'object') {
+      throw new TypeError(`${LOG_TAG} each MX record must be an object`);
+    }
+    const exchange = requireHostname((entry as { exchange: unknown }).exchange as string, 'MX exchange');
+    const priority = (entry as { priority: unknown }).priority;
+    if (typeof priority !== 'number' || !Number.isFinite(priority)) {
+      throw new Error(`${LOG_TAG} MX priority must be a finite number`);
+    }
+    records.push({ exchange, priority });
+  }
+  return records;
+}
+
+const DNS_RESULT_STATUSES: ReadonlySet<string> = new Set(['ok', 'degraded', 'unavailable']);
+/** Query outcomes that carry definitive information (positive OR negative). */
+const DEFINITIVE_QUERY_STATUSES: ReadonlySet<string> = new Set(['ok', 'nodata', 'nxdomain']);
+const ALL_QUERY_STATUSES: ReadonlySet<string> = new Set([
+  ...DEFINITIVE_QUERY_STATUSES,
+  'timeout',
+  'temporary_failure',
+  'resolver_error',
+]);
+
+function requireDnsStatus(value: unknown): StoredDnsStatus {
+  if (typeof value !== 'string' || !DNS_RESULT_STATUSES.has(value)) {
+    throw new Error(`${LOG_TAG} dnsStatus must be one of 'ok' | 'degraded' | 'unavailable'`);
+  }
+  return value as StoredDnsStatus;
+}
+
+function requireQueryStatusOrNull(value: unknown, kind: string): DnsQueryStatus | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string' || !ALL_QUERY_STATUSES.has(value)) {
+    throw new Error(`${LOG_TAG} ${kind} must be a DNS query status or null`);
+  }
+  return value as DnsQueryStatus;
+}
+
+function normalizeRiskScore(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100) {
+    throw new Error(`${LOG_TAG} riskScore must be an integer in the 0–100 range (EX-17) or null`);
+  }
+  return value;
+}
+
+function normalizeClassification(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') throw new TypeError(`${LOG_TAG} classification must be a string or null`);
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (trimmed.length > MAX_CLASSIFICATION_LENGTH) {
+    throw new Error(`${LOG_TAG} classification must not exceed ${MAX_CLASSIFICATION_LENGTH} characters`);
+  }
+  return trimmed;
+}
+
+/** Errors are joined into last_error; the text is bounded to keep rows small. */
+const MAX_ERROR_TEXT_LENGTH = 1000;
+const MAX_CLASSIFICATION_LENGTH = 64;
+const DEFAULT_PURGE_GRACE_MS = 30 * MS_PER_DAY;
+
+function truncateErrorText(text: string): string {
+  return text.length > MAX_ERROR_TEXT_LENGTH ? `${text.slice(0, MAX_ERROR_TEXT_LENGTH)}…` : text;
+}
+
+/** Merges a partial TTL policy over the defaults, validating every override. */
+function mergeIntelligenceTtl(partial: Partial<IntelligenceTtlConfig> | undefined): IntelligenceTtlConfig {
+  const merged: IntelligenceTtlConfig = { ...DEFAULT_INTELLIGENCE_TTL };
+  if (partial !== undefined && partial !== null) {
+    if (typeof partial !== 'object' || Array.isArray(partial)) {
+      throw new TypeError(`${LOG_TAG} intelligenceTtl must be an object`);
+    }
+    for (const key of Object.keys(DEFAULT_INTELLIGENCE_TTL) as Array<keyof IntelligenceTtlConfig>) {
+      const value = (partial as Partial<IntelligenceTtlConfig>)[key];
+      if (value === undefined) continue;
+      if (!Number.isInteger(value) || value <= 0) {
+        throw new TypeError(`${LOG_TAG} intelligenceTtl.${key} must be a positive integer (milliseconds)`);
+      }
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 5C row mapping (defensive JSON + tri-state decoding)          */
+/* ------------------------------------------------------------------ */
+
+/** Raw domain_intelligence row (better-sqlite3 shape; `id` = implicit rowid). */
+interface IntelligenceRow {
+  id: number;
+  domain: string;
+  mx_records: string | null;
+  mx_hosts: string | null;
+  primary_mx_host: string | null;
+  primary_mx_ip: string | null;
+  primary_mx_ips: string | null;
+  has_mx: number | null;
+  has_a_record: number | null;
+  used_a_record_fallback: number;
+  null_mx: number | null;
+  has_spf: number | null;
+  has_dmarc: number | null;
+  asn_database_available: number;
+  asn_number: number | null;
+  asn_org: string | null;
+  asn_db_build_epoch: number | null;
+  dns_status: StoredDnsStatus;
+  intelligence_status: StoredIntelligenceStatus;
+  risk_score: number | null;
+  classification: string | null;
+  section_expiries: string | null;
+  first_seen_at: number;
+  last_checked_at: number;
+  expires_at: number;
+  asn_expires_at: number | null;
+  last_successful_check_at: number | null;
+  last_error_at: number | null;
+  last_error: string | null;
+  check_count: number;
+  created_at: number;
+  updated_at: number;
+}
+
+/** Raw intelligence_sources row. */
+interface IntelligenceSourceRow {
+  source_id: string;
+  source_name: string;
+  source_url: string | null;
+  source_type: string;
+  enabled: number;
+  trust_level: string;
+  license_information: string | null;
+  last_attempted_at: number | null;
+  last_successful_sync_at: number | null;
+  imported_count: number;
+  rejected_count: number;
+  source_status: string;
+  created_at: number;
+  updated_at: number;
+}
+
+/** Raw intelligence_source_syncs row. */
+interface IntelligenceSourceSyncRow {
+  id: number;
+  source_id: string;
+  attempted_at: number;
+  successful: number;
+  imported_count: number;
+  rejected_count: number;
+  sync_status: string;
+  error: string | null;
+}
+
+function triToBool(value: number | null | undefined): boolean | null {
+  if (value === 1) return true;
+  if (value === 0) return false;
+  return null; // null/undefined/unexpected stored value reads as unknown
+}
+
+function boolToTri(value: boolean | null): number | null {
+  return value === null ? null : value ? 1 : 0;
+}
+
+/** Non-empty validated arrays are stored as JSON; empty ones as NULL — the
+ * tri-state boolean columns carry the "known vs unknown" distinction. */
+function parseMxRecordsJson(text: string | null): MxRecordInfo[] {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed)) return [];
+    const records: MxRecordInfo[] = [];
+    for (const entry of parsed) {
+      if (entry === null || typeof entry !== 'object') continue;
+      const exchange = (entry as { exchange?: unknown }).exchange;
+      const priority = (entry as { priority?: unknown }).priority;
+      if (typeof exchange === 'string' && typeof priority === 'number' && Number.isFinite(priority)) {
+        records.push({ exchange, priority });
+      }
+    }
+    return records;
+  } catch {
+    return []; // defensive: integrityCheck() is the corruption alarm
+  }
+}
+
+function parseStringArrayJson(text: string | null): string[] {
+  if (typeof text !== 'string' || text.length === 0) return [];
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is string => typeof entry === 'string');
+  } catch {
+    return [];
+  }
+}
+
+function parseSectionExpiriesJson(text: string | null): SectionExpiries {
+  if (typeof text !== 'string' || text.length === 0) return {};
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed === null || typeof parsed !== 'object') return {};
+    const out: SectionExpiries = {};
+    for (const key of ['mx', 'a', 'spf', 'dmarc'] as const) {
+      const value = (parsed as Record<string, unknown>)[key];
+      if (typeof value === 'number' && Number.isFinite(value)) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Keeps a stable key order (mx, a, spf, dmarc) for readable JSON storage. */
+function orderedSectionExpiries(input: SectionExpiries): SectionExpiries {
+  const out: SectionExpiries = {};
+  for (const key of ['mx', 'a', 'spf', 'dmarc'] as const) {
+    const value = input[key];
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+function mapIntelligenceRow(row: IntelligenceRow): DomainIntelligenceRecord {
+  return {
+    id: row.id,
+    domain: row.domain,
+    mxRecords: parseMxRecordsJson(row.mx_records),
+    mxHosts: parseStringArrayJson(row.mx_hosts),
+    primaryMxHost: row.primary_mx_host,
+    primaryMxIp: row.primary_mx_ip,
+    primaryMxIps: parseStringArrayJson(row.primary_mx_ips),
+    hasMx: triToBool(row.has_mx),
+    hasARecord: triToBool(row.has_a_record),
+    usedARecordFallback: row.used_a_record_fallback === 1,
+    nullMx: triToBool(row.null_mx),
+    hasSpf: triToBool(row.has_spf),
+    hasDmarc: triToBool(row.has_dmarc),
+    asnDatabaseAvailable: row.asn_database_available === 1,
+    asnNumber: row.asn_number,
+    asnOrg: row.asn_org,
+    asnDatabaseBuildEpoch: row.asn_db_build_epoch,
+    dnsStatus: row.dns_status,
+    intelligenceStatus: row.intelligence_status,
+    riskScore: row.risk_score,
+    classification: row.classification,
+    sectionExpiries: parseSectionExpiriesJson(row.section_expiries),
+    firstSeenAt: row.first_seen_at,
+    lastCheckedAt: row.last_checked_at,
+    expiresAt: row.expires_at,
+    asnExpiresAt: row.asn_expires_at,
+    lastSuccessfulCheckAt: row.last_successful_check_at,
+    lastErrorAt: row.last_error_at,
+    lastError: row.last_error,
+    checkCount: row.check_count,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSourceRow(row: IntelligenceSourceRow): IntelligenceSourceRecord {
+  return {
+    sourceId: row.source_id,
+    sourceName: row.source_name,
+    sourceUrl: row.source_url,
+    sourceType: row.source_type,
+    enabled: row.enabled === 1,
+    trustLevel: row.trust_level,
+    licenseInformation: row.license_information,
+    lastAttemptedAt: row.last_attempted_at,
+    lastSuccessfulSyncAt: row.last_successful_sync_at,
+    importedCount: row.imported_count,
+    rejectedCount: row.rejected_count,
+    sourceStatus: row.source_status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapSyncRow(row: IntelligenceSourceSyncRow): IntelligenceSourceSyncRecord {
+  return {
+    id: row.id,
+    sourceId: row.source_id,
+    attemptedAt: row.attempted_at,
+    successful: row.successful === 1,
+    importedCount: row.imported_count,
+    rejectedCount: row.rejected_count,
+    syncStatus: row.sync_status,
+    error: row.error,
+  };
+}
+
+/** Bulk-import normalizers: an entry that cannot be normalized counts as invalid. */
+function normalizeDomainEntry(entry: unknown): string | null {
+  if (typeof entry !== 'string') return null;
+  const normalized = entry.trim().toLowerCase();
+  return isNormalizedDomain(normalized) ? normalized : null;
+}
+
+function normalizeIpEntry(entry: unknown): string | null {
+  if (typeof entry !== 'string') return null;
+  const trimmed = entry.trim();
+  return isIP(trimmed) !== 0 ? trimmed.toLowerCase() : null;
+}
+
+/* ------------------------------------------------------------------ */
 /* LocalStore                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -236,6 +895,9 @@ export class LocalStore {
   /* Retention configuration (blueprint §14 item 5). */
   private readonly retentionDays: number;
   private readonly retentionIntervalMs: number;
+
+  /* Phase 5C: intelligence TTL policy (merged over DEFAULT_INTELLIGENCE_TTL). */
+  private readonly intelligenceTtl: IntelligenceTtlConfig;
 
   private retentionTimer: NodeJS.Timeout | null = null;
   private retentionSweepRunning = false;
@@ -274,6 +936,33 @@ export class LocalStore {
   private stmtInsertVerificationLog!: Database.Statement;
   private stmtPurgeVerificationLogs!: Database.Statement;
 
+  /* Phase 5C: domain intelligence. The upsert uses named parameters —
+   * ~28 values are referenced in both the INSERT and the UPDATE arm, and
+   * positional placeholders would require error-prone value duplication. */
+  private stmtUpsertIntelligence!: Database.Statement;
+  private stmtSelectIntelligence!: Database.Statement;
+  private stmtDeleteIntelligence!: Database.Statement;
+  private stmtUpdateIntelligenceMeta!: Database.Statement;
+  private stmtSelectExpiredIntelligence!: Database.Statement;
+  private stmtSelectStaleIntelligence!: Database.Statement;
+  private stmtPurgeExpiredIntelligence!: Database.Statement;
+  private stmtCountIntelligence!: Database.Statement;
+  private stmtCountIntelligenceByStatus!: Database.Statement;
+  private stmtCountIntelligenceWithAsn!: Database.Statement;
+  private stmtCountExpiredIntelligence!: Database.Statement;
+  /* Phase 5C: intelligence source registry + sync history. */
+  private stmtInsertIntelligenceSource!: Database.Statement;
+  private stmtSelectIntelligenceSource!: Database.Statement;
+  private stmtSelectAllIntelligenceSources!: Database.Statement;
+  private stmtUpdateIntelligenceSourceEnabled!: Database.Statement;
+  private stmtUpdateIntelligenceSourceSyncStats!: Database.Statement;
+  private stmtDeleteIntelligenceSource!: Database.Statement;
+  private stmtInsertIntelligenceSourceSync!: Database.Statement;
+  private stmtSelectIntelligenceSourceSyncs!: Database.Statement;
+  private stmtCountIntelligenceSources!: Database.Statement;
+  private stmtCountEnabledIntelligenceSources!: Database.Statement;
+  private stmtCountIntelligenceSourceSyncs!: Database.Statement;
+
   constructor(options: LocalStoreOptions = {}) {
     const opts = {
       retentionDays: DEFAULT_RETENTION_DAYS,
@@ -288,6 +977,7 @@ export class LocalStore {
     if (!Number.isInteger(opts.retentionIntervalMs) || opts.retentionIntervalMs <= 0) {
       throw new TypeError(`${LOG_TAG} retentionIntervalMs must be a positive integer (milliseconds)`);
     }
+    this.intelligenceTtl = mergeIntelligenceTtl(opts.intelligenceTtl);
 
     this.databasePath = resolve(opts.databasePath ?? DEFAULT_DATABASE_PATH);
     this.schemaPath = resolve(opts.schemaPath ?? DEFAULT_SCHEMA_PATH);
@@ -801,8 +1491,816 @@ export class LocalStore {
   }
 
   /* ---------------------------------------------------------------- */
+  /* Phase 5C: domain intelligence (database-first storage)            */
+  /* ---------------------------------------------------------------- */
+
+  /** Read-only copy of the active intelligence TTL policy. */
+  public getIntelligenceTtlConfig(): IntelligenceTtlConfig {
+    this.assertOpen();
+    return { ...this.intelligenceTtl };
+  }
+
+  /**
+   * Persists one inspection result under the Phase 5C merge rules (§5):
+   *
+   *   - dnsStatus 'ok'          → replace every DNS column, mark the record
+   *                               fresh, clear the error state, stamp
+   *                               last_successful_check_at;
+   *   - dnsStatus 'degraded'    → per-section merge: sections that are
+   *                               definitive in the NEW result replace their
+   *                               columns and receive a new section expiry;
+   *                               unknown sections keep the stored
+   *                               last-known-good columns AND their old
+   *                               expiry, so a degraded refresh can never
+   *                               make expired data look fresh (expires_at
+   *                               = min of all known section expiries);
+   *   - dnsStatus 'unavailable' → data columns untouched; only refresh
+   *                               bookkeeping changes (status, error,
+   *                               counters). New rows become immediately
+   *                               refresh-eligible (expires_at = now).
+   *
+   * Section gates (a tri-state boolean or query status is non-null ⇒ the
+   * query was definitive): hasMx/hasARecord/hasSpf/hasDmarc; the primary-MX
+   * IP section is definitive when primaryMxIpStatus ∈ {ok, nodata,
+   * nxdomain}. A stored primary IP belongs to its stored primary host: when
+   * a degraded merge changes the host and the new IP resolution is
+   * indeterminate, the old IP is cleared instead of preserved so it can
+   * never be attributed to the wrong mail host.
+   *
+   * ASN columns update ONLY on a real hit (asnDatabaseAvailable &&
+   * asnNumber !== null) and are preserved otherwise; a stored
+   * asn_database_available = 1 with asn_number IS NULL encodes "ASN
+   * database was available but the IP was not found" (never fabricated).
+   * check_count increments on EVERY attempt; first_seen_at/created_at are
+   * preserved; risk_score/classification are owned by
+   * updateDomainIntelligence() and are never touched here.
+   *
+   * The whole merge runs in ONE transaction (read → merge → upsert →
+   * re-read): concurrent callers serialize on the synchronous connection
+   * and any failure rolls back completely. Intelligence tables share no RAM
+   * cache with the four hot-path Sets (§10) — lookups read SQLite directly.
+   */
+  public saveDomainIntelligence(
+    inspection: DnsInspectionResult,
+    options: SaveIntelligenceOptions = {},
+  ): DomainIntelligenceRecord {
+    this.assertOpen();
+    if (inspection === null || typeof inspection !== 'object') {
+      throw new TypeError(`${LOG_TAG} inspection must be a DnsInspectionResult object`);
+    }
+    const now = resolveNow(options.now, 'now override');
+    const domain = requireDomain(inspection.domain, 'domain');
+    const dnsStatus = requireDnsStatus(inspection.dnsStatus);
+
+    /* ---- validate + normalize the inspection boundary ---------------- */
+    const errors = requireStringArray(inspection.errors, 'errors');
+    const hasMx = requireTriState(inspection.hasMx, 'hasMx');
+    const hasARecord = requireTriState(inspection.hasARecord, 'hasARecord');
+    const hasSpf = requireTriState(inspection.hasSpf, 'hasSpf');
+    const hasDmarc = requireTriState(inspection.hasDmarc, 'hasDmarc');
+    const nullMx = requireTriState(inspection.nullMx, 'nullMx');
+    if (hasMx !== null && nullMx === null) {
+      throw new Error(`${LOG_TAG} nullMx must be non-null whenever hasMx is definitive`);
+    }
+    if (dnsStatus === 'ok' && (hasMx === null || hasARecord === null || hasSpf === null || hasDmarc === null)) {
+      throw new Error(`${LOG_TAG} an 'ok' inspection must carry definitive hasMx/hasARecord/hasSpf/hasDmarc values`);
+    }
+    if (dnsStatus === 'degraded' && hasMx === null && hasARecord === null && hasSpf === null && hasDmarc === null) {
+      throw new Error(`${LOG_TAG} a 'degraded' inspection must carry at least one definitive DNS section`);
+    }
+    const usedFallback = requireStrictBoolean(inspection.usedARecordFallback, 'usedARecordFallback');
+    const mxRecords = requireMxRecordList(inspection.mxRecords);
+    const mxHosts = requireHostnameList(inspection.mxHosts, 'mxHosts');
+    const primaryMxHost = inspection.primaryMxHost == null ? null : requireHostname(inspection.primaryMxHost, 'primary MX host');
+    const primaryMxIps = requireIpList(inspection.primaryMxIps, 'primaryMxIps');
+    const primaryMxIp = inspection.primaryMxIp == null ? null : requireIp(inspection.primaryMxIp, 'primary MX IP');
+    const primaryMxIpStatus = requireQueryStatusOrNull(inspection.primaryMxIpStatus, 'primaryMxIpStatus');
+    const asnAvailable = requireStrictBoolean(inspection.asnDatabaseAvailable, 'asnDatabaseAvailable');
+    const asnNumber = normalizeAsnNumber(inspection.asnNumber);
+    const asnOrg = asnNumber === null ? null : normalizeAsnOrg(inspection.asnOrg);
+    const asnBuildEpoch =
+      inspection.asnDatabaseBuildEpoch == null
+        ? null
+        : requireNonNegativeInteger(inspection.asnDatabaseBuildEpoch, 'asnDatabaseBuildEpoch');
+    const asnHit = asnAvailable && asnNumber !== null;
+    const primaryIpKnown = primaryMxIpStatus !== null && DEFINITIVE_QUERY_STATUSES.has(primaryMxIpStatus);
+    const mxKnown = hasMx !== null;
+    const aKnown = hasARecord !== null;
+    const spfKnown = hasSpf !== null;
+    const dmarcKnown = hasDmarc !== null;
+
+    const ttl = this.intelligenceTtl;
+    const newExpiry = { mx: now + ttl.mxMs, a: now + ttl.aMs, spf: now + ttl.spfMs, dmarc: now + ttl.dmarcMs };
+    const overallExpiry = now + ttl.overallMs;
+    const asnExpiryNew = now + ttl.asnMs;
+    const errorText = errors.length > 0 ? truncateErrorText(errors.join(' | ')) : null;
+
+    const save = this.db.transaction((): IntelligenceRow => {
+      const existing = this.stmtSelectIntelligence.get(domain) as IntelligenceRow | undefined;
+      const oldSections = parseSectionExpiriesJson(existing?.section_expiries ?? null);
+
+      /* Defaults below mean "preserve whatever is stored" — each branch
+       * overwrites only what its rules allow. */
+      let mxRecordsOut = parseMxRecordsJson(existing?.mx_records ?? null);
+      let mxHostsOut = parseStringArrayJson(existing?.mx_hosts ?? null);
+      let primaryMxHostOut = existing?.primary_mx_host ?? null;
+      let primaryMxIpOut = existing?.primary_mx_ip ?? null;
+      let primaryMxIpsOut = parseStringArrayJson(existing?.primary_mx_ips ?? null);
+      let hasMxOut = triToBool(existing?.has_mx);
+      let hasARecordOut = triToBool(existing?.has_a_record);
+      let nullMxOut = triToBool(existing?.null_mx);
+      let usedFallbackOut = existing?.used_a_record_fallback === 1;
+      let hasSpfOut = triToBool(existing?.has_spf);
+      let hasDmarcOut = triToBool(existing?.has_dmarc);
+      let sectionExpiriesOut: SectionExpiries = { ...oldSections };
+
+      let asnAvailableOut = existing?.asn_database_available === 1;
+      let asnNumberOut = existing?.asn_number ?? null;
+      let asnOrgOut = existing?.asn_org ?? null;
+      let asnEpochOut = existing?.asn_db_build_epoch ?? null;
+      let asnExpiresAtOut = existing?.asn_expires_at ?? null;
+
+      let lastSuccessfulOut = existing?.last_successful_check_at ?? null;
+      let lastErrorOut = existing?.last_error ?? null;
+      let lastErrorAtOut = existing?.last_error_at ?? null;
+      let expiresAtOut: number;
+      let storedStatus: StoredIntelligenceStatus;
+
+      if (dnsStatus === 'ok') {
+        /* Replace-all: the inspection is fully definitive. */
+        mxRecordsOut = mxRecords;
+        mxHostsOut = mxHosts;
+        primaryMxHostOut = primaryMxHost;
+        primaryMxIpOut = primaryMxIp;
+        primaryMxIpsOut = primaryMxIps;
+        hasMxOut = hasMx;
+        hasARecordOut = hasARecord;
+        nullMxOut = nullMx;
+        usedFallbackOut = usedFallback;
+        hasSpfOut = hasSpf;
+        hasDmarcOut = hasDmarc;
+        sectionExpiriesOut = { mx: newExpiry.mx, a: newExpiry.a, spf: newExpiry.spf, dmarc: newExpiry.dmarc };
+        expiresAtOut = Math.min(overallExpiry, newExpiry.mx, newExpiry.a, newExpiry.spf, newExpiry.dmarc);
+        asnAvailableOut = asnAvailable;
+        if (asnHit) {
+          asnNumberOut = asnNumber;
+          asnOrgOut = asnOrg;
+          asnEpochOut = asnBuildEpoch;
+          asnExpiresAtOut = asnExpiryNew;
+        }
+        lastSuccessfulOut = now;
+        lastErrorOut = null;
+        lastErrorAtOut = null;
+        storedStatus = 'fresh';
+      } else if (dnsStatus === 'degraded') {
+        /* Per-section merge: definitive sections update (with a new
+         * expiry), unknown sections keep their stored columns AND expiry. */
+        if (mxKnown) {
+          const oldPrimaryHost = primaryMxHostOut;
+          mxRecordsOut = mxRecords;
+          mxHostsOut = mxHosts;
+          primaryMxHostOut = primaryMxHost;
+          nullMxOut = nullMx;
+          hasMxOut = hasMx;
+          usedFallbackOut = usedFallback;
+          sectionExpiriesOut.mx = newExpiry.mx;
+          if (primaryIpKnown) {
+            primaryMxIpOut = primaryMxIp;
+            primaryMxIpsOut = primaryMxIps;
+          } else if (primaryMxHost === null || primaryMxHost !== oldPrimaryHost) {
+            /* No new answer and the mail host changed: the stored IP would
+             * be attributed to the wrong host — clear it. */
+            primaryMxIpOut = null;
+            primaryMxIpsOut = [];
+          }
+        }
+        if (aKnown) {
+          hasARecordOut = hasARecord;
+          sectionExpiriesOut.a = newExpiry.a;
+        }
+        if (spfKnown) {
+          hasSpfOut = hasSpf;
+          sectionExpiriesOut.spf = newExpiry.spf;
+        }
+        if (dmarcKnown) {
+          hasDmarcOut = hasDmarc;
+          sectionExpiriesOut.dmarc = newExpiry.dmarc;
+        }
+        const knownExpiries: number[] = [];
+        for (const key of ['mx', 'a', 'spf', 'dmarc'] as const) {
+          const value = sectionExpiriesOut[key];
+          if (value !== undefined) knownExpiries.push(value);
+        }
+        expiresAtOut = Math.min(overallExpiry, ...knownExpiries);
+        asnAvailableOut = asnAvailable;
+        if (asnHit) {
+          asnNumberOut = asnNumber;
+          asnOrgOut = asnOrg;
+          asnEpochOut = asnBuildEpoch;
+          asnExpiresAtOut = asnExpiryNew;
+        }
+        if (errorText !== null) {
+          lastErrorOut = errorText;
+          lastErrorAtOut = now;
+        }
+        storedStatus = 'degraded';
+      } else {
+        /* 'unavailable': the refresh failed — never destroy last-known-good
+         * data, never invent freshness. */
+        expiresAtOut = existing?.expires_at ?? now;
+        if (errorText !== null) {
+          lastErrorOut = errorText;
+          lastErrorAtOut = now;
+        }
+        storedStatus = 'unavailable';
+      }
+
+      this.stmtUpsertIntelligence.run({
+        domain,
+        mx_records: mxRecordsOut.length > 0 ? JSON.stringify(mxRecordsOut) : null,
+        mx_hosts: mxHostsOut.length > 0 ? JSON.stringify(mxHostsOut) : null,
+        primary_mx_host: primaryMxHostOut,
+        primary_mx_ip: primaryMxIpOut,
+        primary_mx_ips: primaryMxIpsOut.length > 0 ? JSON.stringify(primaryMxIpsOut) : null,
+        has_mx: boolToTri(hasMxOut),
+        has_a_record: boolToTri(hasARecordOut),
+        used_a_record_fallback: usedFallbackOut ? 1 : 0,
+        null_mx: boolToTri(nullMxOut),
+        has_spf: boolToTri(hasSpfOut),
+        has_dmarc: boolToTri(hasDmarcOut),
+        asn_database_available: asnAvailableOut ? 1 : 0,
+        asn_number: asnNumberOut,
+        asn_org: asnOrgOut,
+        asn_db_build_epoch: asnEpochOut,
+        dns_status: dnsStatus,
+        intelligence_status: storedStatus,
+        section_expiries:
+          Object.keys(orderedSectionExpiries(sectionExpiriesOut)).length > 0
+            ? JSON.stringify(orderedSectionExpiries(sectionExpiriesOut))
+            : null,
+        first_seen_at: now,
+        last_checked_at: now,
+        expires_at: expiresAtOut,
+        asn_expires_at: asnExpiresAtOut,
+        last_successful_check_at: lastSuccessfulOut,
+        last_error_at: lastErrorAtOut,
+        last_error: lastErrorOut,
+        created_at: now,
+        updated_at: now,
+      });
+      const saved = this.stmtSelectIntelligence.get(domain) as IntelligenceRow | undefined;
+      if (saved === undefined) {
+        throw new Error(`${LOG_TAG} intelligence upsert did not persist "${domain}"`);
+      }
+      return saved;
+    });
+
+    return mapIntelligenceRow(save());
+  }
+
+  /**
+   * Database-first lookup (§4). Purely local: no DNS, HTTP or SMTP traffic
+   * can occur here — the method only reads SQLite and computes the state.
+   *
+   * State precedence: UNAVAILABLE (no usable data) > STALE (expires_at
+   * passed) > DEGRADED (fresh data, last refresh degraded) > FRESH; a
+   * missing row is NEVER_CHECKED. A row whose last refresh was
+   * 'unavailable' but that still holds usable, unexpired last-known-good
+   * data reports FRESH until its data expires — the failed attempt remains
+   * visible via dnsStatus/lastError/lastErrorAt, so a failed refresh never
+   * triggers extra DNS traffic before the data's own validity ends
+   * (rationale: DESS_DECISIONS.md §8.7).
+   */
+  public getDomainIntelligence(domain: string, options: SaveIntelligenceOptions = {}): IntelligenceLookup {
+    this.assertOpen();
+    const key = domainLookupKey(domain);
+    if (key === null) throw new Error(`${LOG_TAG} invalid domain: ${JSON.stringify(domain)}`);
+    const now = resolveNow(options.now, 'now override');
+    const row = this.stmtSelectIntelligence.get(key) as IntelligenceRow | undefined;
+    if (row === undefined) {
+      return {
+        found: false,
+        intelligence: null,
+        freshness: 'NEVER_CHECKED',
+        status: 'NEVER_CHECKED',
+        expiresAt: null,
+        lastCheckedAt: null,
+        shouldRefresh: true,
+        asnSectionExpired: false,
+      };
+    }
+    const computed = this.computeIntelligenceState(row, now);
+    return {
+      found: true,
+      intelligence: mapIntelligenceRow(row),
+      freshness: computed.state,
+      status: computed.state,
+      expiresAt: row.expires_at,
+      lastCheckedAt: row.last_checked_at,
+      shouldRefresh: computed.state !== 'FRESH',
+      asnSectionExpired: computed.asnSectionExpired,
+    };
+  }
+
+  /** Lookup-state computation (see getDomainIntelligence for precedence). */
+  private computeIntelligenceState(
+    row: IntelligenceRow,
+    now: number,
+  ): { state: DomainIntelligenceState; asnSectionExpired: boolean } {
+    const usable =
+      row.has_mx !== null ||
+      row.has_a_record !== null ||
+      row.has_spf !== null ||
+      row.has_dmarc !== null ||
+      row.asn_number !== null;
+    const asnSectionExpired = row.asn_expires_at !== null && row.asn_expires_at <= now;
+    let state: DomainIntelligenceState;
+    if (!usable) {
+      state = 'UNAVAILABLE';
+    } else if (row.expires_at <= now) {
+      state = 'STALE';
+    } else if (row.intelligence_status === 'degraded') {
+      state = 'DEGRADED';
+    } else {
+      state = 'FRESH';
+    }
+    return { state, asnSectionExpired };
+  }
+
+  /**
+   * Explicit, non-DNS metadata update (§5): risk score / classification
+   * only. These fields are operator- or pipeline-owned and are never
+   * written by saveDomainIntelligence(), keeping intelligence, scoring and
+   * operator-managed decisions distinct (§7). Timestamps and check
+   * bookkeeping are untouched apart from updated_at.
+   *
+   * @returns the updated record, or null when the domain has no row.
+   */
+  public updateDomainIntelligence(
+    domain: string,
+    patch: IntelligencePatch,
+    options: SaveIntelligenceOptions = {},
+  ): DomainIntelligenceRecord | null {
+    this.assertOpen();
+    const key = requireDomain(domain, 'domain');
+    if (patch === null || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError(`${LOG_TAG} patch must be an object`);
+    }
+    for (const field of Object.keys(patch)) {
+      if (field !== 'riskScore' && field !== 'classification') {
+        throw new Error(`${LOG_TAG} unknown patch field "${field}" (supported: riskScore, classification)`);
+      }
+    }
+    if (patch.riskScore === undefined && patch.classification === undefined) {
+      throw new Error(`${LOG_TAG} patch must set at least one field (riskScore, classification)`);
+    }
+    const now = resolveNow(options.now, 'now override');
+    const row = this.stmtSelectIntelligence.get(key) as IntelligenceRow | undefined;
+    if (row === undefined) return null;
+    const riskScore = patch.riskScore === undefined ? row.risk_score : normalizeRiskScore(patch.riskScore);
+    const classification =
+      patch.classification === undefined ? row.classification : normalizeClassification(patch.classification);
+    this.stmtUpdateIntelligenceMeta.run({ domain: key, riskScore, classification, now });
+    const updated = this.stmtSelectIntelligence.get(key) as IntelligenceRow;
+    return mapIntelligenceRow(updated);
+  }
+
+  /**
+   * Refresh seam for the verification pipeline (§11): FRESH records are
+   * short-circuited (rule A — no repeated DNS/ASN inspection); anything
+   * else runs the injected inspection callback and persists the outcome
+   * with saveDomainIntelligence(). NO transaction is held across the
+   * awaited inspection — the callback may perform network work while the
+   * storage layer stays local-only and synchronous.
+   *
+   * Phase 5F in-flight coordination point (§11): deduplicating concurrent
+   * inspections for the same domain belongs in the PIPELINE (a
+   * Map<domain, Promise> around this call), not in the store — the store
+   * is synchronous, concurrent upserts for the same domain are already
+   * safe (single transaction; check_count counts every attempt), and one
+   * domain's refresh must never block unrelated domains.
+   *
+   * @param inspect network-capable callback (e.g. dns-intel inspectDomain).
+   * @param options.force skip the FRESH short-circuit — used when
+   *        asnSectionExpired is true but the DNS sections are still fresh.
+   *        Inspection failures PROPAGATE: a thrown error is not a DNS
+   *        outcome and is never recorded as intelligence.
+   */
+  public async refreshDomainIntelligence(
+    domain: string,
+    inspect: (domain: string) => Promise<DnsInspectionResult>,
+    options: SaveIntelligenceOptions & { force?: boolean } = {},
+  ): Promise<DomainIntelligenceRecord> {
+    this.assertOpen();
+    const key = requireDomain(domain, 'domain');
+    if (typeof inspect !== 'function') throw new TypeError(`${LOG_TAG} inspect must be a function`);
+    const now = resolveNow(options.now, 'now override');
+    if (options.force !== true) {
+      /* Rule: unforced refresh short-circuits whenever the record is FRESH —
+       * even when asnSectionExpired is true. ASN freshness is a caller-side
+       * concern (the seam): a caller that needs current ASN data passes
+       * force: true (see JSDoc). */
+      const row = this.stmtSelectIntelligence.get(key) as IntelligenceRow | undefined;
+      if (row !== undefined) {
+        const computed = this.computeIntelligenceState(row, now);
+        if (computed.state === 'FRESH') {
+          return mapIntelligenceRow(row);
+        }
+      }
+    }
+    const result = await inspect(key);
+    return this.saveDomainIntelligence(result, { now: options.now });
+  }
+
+  /**
+   * Domains whose cached data has expired (expires_at <= now) — the full
+   * time-based refresh population, ordered oldest-expiry first. Includes
+   * rows with no usable data (e.g. domains whose inspections keep failing);
+   * getStaleDomains() restricts to rows that still hold last-known-good
+   * data. Local-only, no side effects.
+   */
+  public getExpiredDomains(options: IntelligenceScanOptions = {}): string[] {
+    this.assertOpen();
+    const now = resolveNow(options.now, 'now override');
+    const limit = this.resolveScanLimit(options.limit);
+    return (this.stmtSelectExpiredIntelligence.all(now, limit) as Array<{ domain: string }>).map(
+      (row) => row.domain,
+    );
+  }
+
+  /**
+   * Expired rows that still hold usable last-known-good data — the strict
+   * STALE definition ("previously collected information exists but its
+   * validity period has expired"). A subset of getExpiredDomains().
+   */
+  public getStaleDomains(options: IntelligenceScanOptions = {}): string[] {
+    this.assertOpen();
+    const now = resolveNow(options.now, 'now override');
+    const limit = this.resolveScanLimit(options.limit);
+    return (this.stmtSelectStaleIntelligence.all(now, limit) as Array<{ domain: string }>).map(
+      (row) => row.domain,
+    );
+  }
+
+  /** Removes one intelligence record entirely (operator action).
+   * @returns true when a row was deleted. */
+  public deleteDomainIntelligence(domain: string): boolean {
+    this.assertOpen();
+    const key = domainLookupKey(domain);
+    if (key === null) return false;
+    return this.stmtDeleteIntelligence.run(key).changes === 1;
+  }
+
+  /**
+   * Deletes intelligence rows whose data expired MORE THAN graceMs ago
+   * (default 30 days). This bounds storage growth: recently expired rows
+   * stay available as refresh candidates, and useful intelligence is never
+   * dropped merely because a verification log expired (§9). Explicitly
+   * callable maintenance — it is deliberately NOT wired into the daily
+   * retention timer, which remains verification-log-only.
+   *
+   * @returns the number of rows deleted.
+   */
+  public purgeDomainIntelligence(options: PurgeIntelligenceOptions = {}): number {
+    this.assertOpen();
+    const now = resolveNow(options.now, 'now override');
+    const graceMs = options.graceMs ?? DEFAULT_PURGE_GRACE_MS;
+    if (!Number.isFinite(graceMs) || graceMs < 0) {
+      throw new Error(`${LOG_TAG} graceMs must be a finite non-negative number`);
+    }
+    return this.stmtPurgeExpiredIntelligence.run(now - graceMs).changes;
+  }
+
+  private resolveScanLimit(input: number | undefined): number {
+    if (input === undefined) return -1; // SQLite LIMIT -1 ⇒ no limit
+    if (!Number.isInteger(input) || input < 0) {
+      throw new Error(`${LOG_TAG} limit must be a non-negative integer`);
+    }
+    return input;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 5C: intelligence source registry (§8)                       */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Registers a threat-intelligence source. METADATA ONLY — no providers,
+   * URLs or seed data are invented by DESS (OD-02/OD-03 stay open); the
+   * actual fetching/sync belongs to the later list-updater phase.
+   *
+   * @returns true when newly registered; false when sourceId already exists
+   *          (the existing registration is preserved untouched).
+   */
+  public registerIntelligenceSource(spec: IntelligenceSourceSpec): boolean {
+    this.assertOpen();
+    if (spec === null || typeof spec !== 'object') {
+      throw new TypeError(`${LOG_TAG} spec must be an object`);
+    }
+    const sourceId = requireNonEmptyString(spec.sourceId, 'sourceId', 128);
+    const sourceName = requireNonEmptyString(spec.sourceName, 'sourceName', 255);
+    const sourceUrl = spec.sourceUrl == null ? null : requireNonEmptyString(spec.sourceUrl, 'sourceUrl', 2048);
+    const sourceType = requireNonEmptyString(spec.sourceType, 'sourceType', 64);
+    const enabled = spec.enabled === undefined ? true : requireStrictBoolean(spec.enabled, 'enabled');
+    const trustLevel =
+      spec.trustLevel === undefined ? 'unverified' : requireNonEmptyString(spec.trustLevel, 'trustLevel', 32);
+    const license =
+      spec.licenseInformation == null
+        ? null
+        : requireNonEmptyString(spec.licenseInformation, 'licenseInformation', 512);
+    const now = Date.now();
+    const result = this.stmtInsertIntelligenceSource.run(
+      sourceId,
+      sourceName,
+      sourceUrl,
+      sourceType,
+      enabled ? 1 : 0,
+      trustLevel,
+      license,
+      now,
+      now,
+    );
+    return result.changes === 1;
+  }
+
+  /**
+   * Activates or deactivates a registered source.
+   * @returns true when the source exists; false otherwise.
+   */
+  public setIntelligenceSourceEnabled(sourceId: string, enabled: boolean): boolean {
+    this.assertOpen();
+    const id = requireNonEmptyString(sourceId, 'sourceId', 128);
+    const on = requireStrictBoolean(enabled, 'enabled');
+    const result = this.stmtUpdateIntelligenceSourceEnabled.run(on ? 1 : 0, on ? 'active' : 'disabled', Date.now(), id);
+    return result.changes === 1;
+  }
+
+  /**
+   * Records one synchronization attempt: a history row plus cumulative
+   * registry counters, in ONE transaction (§8). The registry's
+   * imported/rejected counts are running totals; per-attempt numbers live
+   * in the history. Failures update last_attempted_at and keep
+   * last_successful_sync_at untouched (COALESCE).
+   *
+   * @returns true when recorded; false when the sourceId is unknown.
+   */
+  public recordIntelligenceSourceSync(
+    sourceId: string,
+    outcome: IntelligenceSourceSyncOutcome,
+    options: SaveIntelligenceOptions = {},
+  ): boolean {
+    this.assertOpen();
+    const id = requireNonEmptyString(sourceId, 'sourceId', 128);
+    if (outcome === null || typeof outcome !== 'object') {
+      throw new TypeError(`${LOG_TAG} outcome must be an object`);
+    }
+    const now = resolveNow(options.now, 'now override');
+    const successful = requireStrictBoolean(outcome.successful, 'successful');
+    const imported = outcome.importedCount === undefined ? 0 : requireNonNegativeInteger(outcome.importedCount, 'importedCount');
+    const rejected = outcome.rejectedCount === undefined ? 0 : requireNonNegativeInteger(outcome.rejectedCount, 'rejectedCount');
+    const syncStatus = requireNonEmptyString(outcome.syncStatus, 'syncStatus', 64);
+    const error =
+      outcome.error == null ? null : truncateErrorText(requireNonEmptyString(outcome.error, 'error', MAX_ERROR_TEXT_LENGTH));
+    const existing = this.stmtSelectIntelligenceSource.get(id);
+    if (existing === undefined) return false;
+    const apply = this.db.transaction(() => {
+      this.stmtUpdateIntelligenceSourceSyncStats.run(now, successful ? now : null, imported, rejected, now, id);
+      this.stmtInsertIntelligenceSourceSync.run(id, now, successful ? 1 : 0, imported, rejected, syncStatus, error);
+    });
+    apply();
+    return true;
+  }
+
+  /** One registered source, or null when unknown. */
+  public getIntelligenceSource(sourceId: string): IntelligenceSourceRecord | null {
+    this.assertOpen();
+    const id = requireNonEmptyString(sourceId, 'sourceId', 128);
+    const row = this.stmtSelectIntelligenceSource.get(id) as IntelligenceSourceRow | undefined;
+    return row === undefined ? null : mapSourceRow(row);
+  }
+
+  /** All registered sources ordered by source_id. */
+  public listIntelligenceSources(): IntelligenceSourceRecord[] {
+    this.assertOpen();
+    return (this.stmtSelectAllIntelligenceSources.all() as IntelligenceSourceRow[]).map(mapSourceRow);
+  }
+
+  /**
+   * Removes a source registration. Sync history rows are intentionally
+   * KEPT (audit trail) — they reference the removed source_id.
+   * @returns true when a row was deleted.
+   */
+  public removeIntelligenceSource(sourceId: string): boolean {
+    this.assertOpen();
+    const id = requireNonEmptyString(sourceId, 'sourceId', 128);
+    return this.stmtDeleteIntelligenceSource.run(id).changes === 1;
+  }
+
+  /**
+   * Synchronization history for one source, newest attempt first (audit
+   * only; no network activity is triggered here).
+   */
+  public getIntelligenceSourceSyncHistory(sourceId: string, limit = 50): IntelligenceSourceSyncRecord[] {
+    this.assertOpen();
+    const id = requireNonEmptyString(sourceId, 'sourceId', 128);
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new Error(`${LOG_TAG} limit must be a positive integer`);
+    }
+    return (this.stmtSelectIntelligenceSourceSyncs.all(id, limit) as IntelligenceSourceSyncRow[]).map(mapSyncRow);
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 5C: additive bulk imports (§7)                              */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Shared bulk-insert core: entries that fail normalization are COUNTED
+   * (invalid), never written; valid entries are deduplicated (in-batch
+   * repeats count as `duplicates`; already-persisted rows count as
+   * `alreadyPresent` and are preserved untouched); everything runs in ONE
+   * transaction. The caller reloads the RAM caches only after a successful
+   * commit — a failed transaction can never leave RAM and disk
+   * inconsistent (§10).
+   */
+  private bulkInsertEntries(
+    entries: readonly unknown[],
+    normalize: (entry: unknown) => string | null,
+    run: (key: string) => { changes: number },
+  ): BulkInsertStats {
+    if (!Array.isArray(entries)) throw new TypeError(`${LOG_TAG} entries must be an array`);
+    const stats: BulkInsertStats = {
+      provided: entries.length,
+      valid: 0,
+      invalid: 0,
+      duplicates: 0,
+      alreadyPresent: 0,
+      inserted: 0,
+    };
+    const seen = new Set<string>();
+    const apply = this.db.transaction(() => {
+      for (const entry of entries) {
+        const key = normalize(entry);
+        if (key === null) {
+          stats.invalid += 1;
+          continue;
+        }
+        stats.valid += 1;
+        if (seen.has(key)) {
+          stats.duplicates += 1;
+          continue;
+        }
+        seen.add(key);
+        if (run(key).changes === 1) stats.inserted += 1;
+        else stats.alreadyPresent += 1;
+      }
+    });
+    apply();
+    return stats;
+  }
+
+  /**
+   * Bulk-imports exact domains into the persistent blocklist (§7A). Rows
+   * already present keep their original source; existing single-add/remove/
+   * check APIs and their transactional guarantees are unchanged.
+   */
+  public addBlockedDomains(entries: readonly unknown[], source: string): BulkInsertStats {
+    this.assertOpen();
+    const src = requireSource(source);
+    const addedAt = Date.now();
+    const stats = this.bulkInsertEntries(entries, normalizeDomainEntry, (key) =>
+      this.stmtInsertBlockedDomain.run(key, src, addedAt),
+    );
+    this.reloadCachesFromDb();
+    return stats;
+  }
+
+  /**
+   * Bulk-imports exact MX hostnames (§7B) — same validation rule as
+   * addBlockedMxHost (registrable-domain shape, ≥2 labels).
+   */
+  public addBlockedMxHosts(entries: readonly unknown[], source: string): BulkInsertStats {
+    this.assertOpen();
+    const src = requireSource(source);
+    const addedAt = Date.now();
+    const stats = this.bulkInsertEntries(entries, normalizeDomainEntry, (key) =>
+      this.stmtInsertBlockedMxHost.run(key, src, addedAt),
+    );
+    this.reloadCachesFromDb();
+    return stats;
+  }
+
+  /**
+   * Bulk-imports exact MX IP addresses (§7C) — same validation rule as
+   * addBlockedMxIp (no ASN metadata is invented by the bulk path).
+   */
+  public addBlockedMxIps(entries: readonly unknown[], source: string): BulkInsertStats {
+    this.assertOpen();
+    const src = requireSource(source);
+    const addedAt = Date.now();
+    const stats = this.bulkInsertEntries(entries, normalizeIpEntry, (key) =>
+      this.stmtInsertBlockedMxIp.run(key, null, null, src, addedAt),
+    );
+    this.reloadCachesFromDb();
+    return stats;
+  }
+
+  /**
+   * Bulk-imports exact domains into the operator allowlist (§7D). Allowlist
+   * entries are operator-managed (the table has no source column);
+   * precedence behavior is unchanged.
+   */
+  public addAllowedDomains(entries: readonly unknown[], notes?: string | null): BulkInsertStats {
+    this.assertOpen();
+    const note = normalizeNotes(notes);
+    const addedAt = Date.now();
+    const stats = this.bulkInsertEntries(entries, normalizeDomainEntry, (key) =>
+      this.stmtInsertAllowedDomain.run(key, note, addedAt),
+    );
+    this.reloadCachesFromDb();
+    return stats;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 5C: maintenance (§9)                                        */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Maintenance snapshot (§9): intelligence counts, blocklist/allowlist
+   * counts, source + sync statistics, audit-log size and basic SQLite file
+   * facts. Extends — never replaces — getStats(). Explicitly callable;
+   * nothing here runs on the verification hot path.
+   */
+  public getMaintenanceStatistics(options: IntelligenceScanOptions = {}): MaintenanceStatistics {
+    this.assertOpen();
+    const now = resolveNow(options.now, 'now override');
+    const byStatusRows = this.stmtCountIntelligenceByStatus.all() as Array<{ status: string; n: number }>;
+    const byStatus = new Map(byStatusRows.map((row) => [row.status, row.n]));
+    const expiredRow = this.stmtCountExpiredIntelligence.get(now) as { n: number } | undefined;
+    const pageCount = this.db.pragma('page_count', { simple: true }) as number;
+    const pageSize = this.db.pragma('page_size', { simple: true }) as number;
+    const journalMode = this.db.pragma('journal_mode', { simple: true });
+    return {
+      intelligence: {
+        total: this.countRows(this.stmtCountIntelligence),
+        fresh: byStatus.get('fresh') ?? 0,
+        degraded: byStatus.get('degraded') ?? 0,
+        unavailable: byStatus.get('unavailable') ?? 0,
+        withAsn: this.countRows(this.stmtCountIntelligenceWithAsn),
+        expired: expiredRow?.n ?? 0,
+      },
+      blocklists: {
+        domains: this.countRows(this.stmtCountBlockedDomains),
+        mxHosts: this.countRows(this.stmtCountBlockedMxHosts),
+        mxIps: this.countRows(this.stmtCountBlockedMxIps),
+      },
+      allowlist: { domains: this.countRows(this.stmtCountAllowedDomains) },
+      sources: {
+        total: this.countRows(this.stmtCountIntelligenceSources),
+        enabled: this.countRows(this.stmtCountEnabledIntelligenceSources),
+      },
+      syncHistory: { total: this.countRows(this.stmtCountIntelligenceSourceSyncs) },
+      verificationLogs: this.countRows(this.stmtCountVerificationLogs),
+      database: { bytes: pageCount * pageSize, journalMode: String(journalMode) },
+    };
+  }
+
+  /**
+   * Full SQLite integrity check (PRAGMA integrity_check). Suitable for
+   * scheduled maintenance; deliberately NOT run during normal operation.
+   */
+  public integrityCheck(): IntegrityCheckResult {
+    this.assertOpen();
+    const rows = this.db.pragma('integrity_check') as Array<{ integrity_check: string }>;
+    const messages = rows.map((row) => String(row.integrity_check));
+    const ok = messages.length === 1 && messages[0] === 'ok';
+    return { ok, message: messages.join(' | ') };
+  }
+
+  /**
+   * Online SQLite backup via better-sqlite3's db.backup() — the SQLite
+   * online-backup API, which is WAL-aware: it pages through the live
+   * database without requiring writers to pause for the whole copy.
+   * Refuses to overwrite the live database file itself.
+   *
+   * @returns the resolved destination path and the backup size in bytes.
+   */
+  public async backupDatabase(destinationPath: string): Promise<DatabaseBackupResult> {
+    this.assertOpen();
+    if (typeof destinationPath !== 'string' || destinationPath.trim().length === 0) {
+      throw new TypeError(`${LOG_TAG} destinationPath must be a non-empty string`);
+    }
+    const destination = resolve(destinationPath.trim());
+    if (destination === this.databasePath) {
+      throw new Error(`${LOG_TAG} refusing to back up the live database onto itself (${destination})`);
+    }
+    await this.db.backup(destination);
+    const bytes = statSync(destination).size;
+    return { destination, bytes };
+  }
+
+  /* ---------------------------------------------------------------- */
   /* Internals                                                         */
   /* ---------------------------------------------------------------- */
+
 
   private prepareStatements(): void {
     this.stmtInsertBlockedDomain = this.db.prepare(
@@ -836,6 +2334,120 @@ export class LocalStore {
       'INSERT INTO verification_logs (normalized_email, root_domain, primary_mx_ip, is_valid, risk_score, block_reason, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
     this.stmtPurgeVerificationLogs = this.db.prepare('DELETE FROM verification_logs WHERE created_at < ?');
+
+    /* Phase 5C: domain intelligence upsert. first_seen_at / created_at are
+     * deliberately absent from the UPDATE arm (preserved on conflict);
+     * check_count increments per attempt. */
+    this.stmtUpsertIntelligence = this.db.prepare(`
+      INSERT INTO domain_intelligence (
+        domain, mx_records, mx_hosts, primary_mx_host, primary_mx_ip, primary_mx_ips,
+        has_mx, has_a_record, used_a_record_fallback, null_mx, has_spf, has_dmarc,
+        asn_database_available, asn_number, asn_org, asn_db_build_epoch,
+        dns_status, intelligence_status, section_expiries,
+        first_seen_at, last_checked_at, expires_at, asn_expires_at,
+        last_successful_check_at, last_error_at, last_error, check_count, created_at, updated_at
+      ) VALUES (
+        @domain, @mx_records, @mx_hosts, @primary_mx_host, @primary_mx_ip, @primary_mx_ips,
+        @has_mx, @has_a_record, @used_a_record_fallback, @null_mx, @has_spf, @has_dmarc,
+        @asn_database_available, @asn_number, @asn_org, @asn_db_build_epoch,
+        @dns_status, @intelligence_status, @section_expiries,
+        @first_seen_at, @last_checked_at, @expires_at, @asn_expires_at,
+        @last_successful_check_at, @last_error_at, @last_error, 1, @created_at, @updated_at
+      )
+      ON CONFLICT(domain) DO UPDATE SET
+        mx_records = @mx_records,
+        mx_hosts = @mx_hosts,
+        primary_mx_host = @primary_mx_host,
+        primary_mx_ip = @primary_mx_ip,
+        primary_mx_ips = @primary_mx_ips,
+        has_mx = @has_mx,
+        has_a_record = @has_a_record,
+        used_a_record_fallback = @used_a_record_fallback,
+        null_mx = @null_mx,
+        has_spf = @has_spf,
+        has_dmarc = @has_dmarc,
+        asn_database_available = @asn_database_available,
+        asn_number = @asn_number,
+        asn_org = @asn_org,
+        asn_db_build_epoch = @asn_db_build_epoch,
+        dns_status = @dns_status,
+        intelligence_status = @intelligence_status,
+        section_expiries = @section_expiries,
+        last_checked_at = @last_checked_at,
+        expires_at = @expires_at,
+        asn_expires_at = @asn_expires_at,
+        last_successful_check_at = @last_successful_check_at,
+        last_error_at = @last_error_at,
+        last_error = @last_error,
+        check_count = domain_intelligence.check_count + 1,
+        updated_at = @updated_at
+    `);
+    /* Phase 5C: intelligence reads. `domain` is the PRIMARY KEY; the implicit
+     * rowid is exposed as the surrogate `id` (stable for the row's lifetime). */
+    this.stmtSelectIntelligence = this.db.prepare(
+      'SELECT rowid AS id, * FROM domain_intelligence WHERE domain = ?',
+    );
+    this.stmtDeleteIntelligence = this.db.prepare('DELETE FROM domain_intelligence WHERE domain = ?');
+    this.stmtUpdateIntelligenceMeta = this.db.prepare(
+      'UPDATE domain_intelligence SET risk_score = @riskScore, classification = @classification, updated_at = @now WHERE domain = @domain',
+    );
+    this.stmtSelectExpiredIntelligence = this.db.prepare(
+      'SELECT domain FROM domain_intelligence WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?',
+    );
+    this.stmtSelectStaleIntelligence = this.db.prepare(`
+      SELECT domain FROM domain_intelligence
+      WHERE expires_at <= ?
+        AND (has_mx IS NOT NULL OR has_a_record IS NOT NULL OR has_spf IS NOT NULL
+             OR has_dmarc IS NOT NULL OR asn_number IS NOT NULL)
+      ORDER BY expires_at ASC LIMIT ?
+    `);
+    this.stmtPurgeExpiredIntelligence = this.db.prepare('DELETE FROM domain_intelligence WHERE expires_at <= ?');
+    this.stmtCountIntelligence = this.db.prepare('SELECT COUNT(*) AS n FROM domain_intelligence');
+    this.stmtCountIntelligenceByStatus = this.db.prepare(
+      'SELECT intelligence_status AS status, COUNT(*) AS n FROM domain_intelligence GROUP BY intelligence_status',
+    );
+    this.stmtCountIntelligenceWithAsn = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM domain_intelligence WHERE asn_number IS NOT NULL',
+    );
+    this.stmtCountExpiredIntelligence = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM domain_intelligence WHERE expires_at <= ?',
+    );
+
+    /* Phase 5C: intelligence source registry + sync history. */
+    this.stmtInsertIntelligenceSource = this.db.prepare(`
+      INSERT INTO intelligence_sources (
+        source_id, source_name, source_url, source_type, enabled, trust_level,
+        license_information, source_status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'registered', ?, ?)
+      ON CONFLICT(source_id) DO NOTHING
+    `);
+    this.stmtSelectIntelligenceSource = this.db.prepare('SELECT * FROM intelligence_sources WHERE source_id = ?');
+    this.stmtSelectAllIntelligenceSources = this.db.prepare('SELECT * FROM intelligence_sources ORDER BY source_id ASC');
+    this.stmtUpdateIntelligenceSourceEnabled = this.db.prepare(
+      'UPDATE intelligence_sources SET enabled = ?, source_status = ?, updated_at = ? WHERE source_id = ?',
+    );
+    this.stmtUpdateIntelligenceSourceSyncStats = this.db.prepare(`
+      UPDATE intelligence_sources
+      SET last_attempted_at = ?,
+          last_successful_sync_at = COALESCE(?, last_successful_sync_at),
+          imported_count = imported_count + ?,
+          rejected_count = rejected_count + ?,
+          updated_at = ?
+      WHERE source_id = ?
+    `);
+    this.stmtDeleteIntelligenceSource = this.db.prepare('DELETE FROM intelligence_sources WHERE source_id = ?');
+    this.stmtInsertIntelligenceSourceSync = this.db.prepare(`
+      INSERT INTO intelligence_source_syncs (source_id, attempted_at, successful, imported_count, rejected_count, sync_status, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.stmtSelectIntelligenceSourceSyncs = this.db.prepare(
+      'SELECT * FROM intelligence_source_syncs WHERE source_id = ? ORDER BY attempted_at DESC, id DESC LIMIT ?',
+    );
+    this.stmtCountIntelligenceSources = this.db.prepare('SELECT COUNT(*) AS n FROM intelligence_sources');
+    this.stmtCountEnabledIntelligenceSources = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM intelligence_sources WHERE enabled = 1',
+    );
+    this.stmtCountIntelligenceSourceSyncs = this.db.prepare('SELECT COUNT(*) AS n FROM intelligence_source_syncs');
   }
 
   private countRows(stmt: Database.Statement): number {
