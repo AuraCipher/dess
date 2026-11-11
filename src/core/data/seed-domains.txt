@@ -1,0 +1,25 @@
+# ==============================================================================
+# [DESS] seed-domains.txt — disposable-email seed blocklist
+# ==============================================================================
+#
+# PURPOSE
+#   Seed entries for the `blocked_domains` table, loaded by
+#   `LocalStore.seedDomains()` (src/core/db/local-store.ts). Format:
+#     - one fully-qualified domain per line (e.g. example.com)
+#     - blank lines are ignored
+#     - lines starting with '#' are comments
+#     - entries are trimmed + lowercased; duplicates are skipped
+#     - malformed entries are rejected and counted in the import statistics
+#
+# STATUS — OPEN DECISION OD-03 (DESS_DECISIONS.md §9)
+#   Domain-source provenance, licensing, refresh policy and exact size remain
+#   OPEN. No domain entries are shipped until an approved, license-cleared
+#   source has been verified under the IC-04 adoption protocol (recorded in
+#   DESS_DECISIONS.md before any entries are added). This file is therefore
+#   intentionally comments-only.
+#
+# GUARANTEE
+#   The Phase 4 seed loader accepts an empty or comment-only file and returns
+#   zero-entry statistics without error; a missing file is a clean no-op, not
+#   a crash. Do NOT fabricate domain entries to fill this file (IC-03/IC-04).
+# ==============================================================================

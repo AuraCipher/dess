@@ -254,7 +254,7 @@ Filename deltas vs blueprint: root `dress-email-shield/ → dess (existing direc
 | **1** | Project Bootstrap & Development Environment: `git init`, `npm init -y`, runtime deps, dev deps, `npx tsc --init` | ✅ EXECUTED this session (see AD-09: no commit yet — awaiting review) |
 | **2** | TypeScript configuration and dependencies: `tsconfig.json` (strict ES2022 NodeNext), corrected entry points, deps locked in `package.json`/`package-lock.json` | ✅ EXECUTED this session (config complete; `npm run build` validation deferred to first real source — Phase 4) |
 | **3** | Repository folder structure: full §7 skeleton with `.gitkeep` placeholders | ✅ EXECUTED this session |
-| **4** | Database and storage: `schema.sql`, `local-store.ts`, RAM caches, seed loader, retention (EX-06/07/18/21/24) | PENDING |
+| **4** | Database and storage: `schema.sql`, `local-store.ts`, RAM caches, seed loader, retention (EX-06/07/18/21/24) | ✅ IMPLEMENTED & VERIFIED (2026-11-11) — awaiting commit-gate review (AD-09); implementation notes in §8.4 |
 | **5 +** | Detection engine and remaining modules, ordered as: normalizer + unit tests → dns-intel (+utils) → smtp-prober → heuristics → risk scoring/aggregation+auto-ban (pipeline, index) → sync (sources/list-updater, IC-03/04) → standalone (env/server/cli) & ops scripts → portable integration guide → test matrix & hardening → docs & release | PENDING |
 
 ### 8.2 Phase 1 directive (VERBATIM commands executed)
@@ -292,6 +292,20 @@ Additional setup per directive (✅ = done, this session):
 | `@types/better-sqlite3` | ^7.6.11 | 9.6.0 |
 | `@types/tar` | ^6.1.13 | **omitted** (per Phase 1 directive dev-dep list; revisit if `scripts/fetch-asn.ts` needs tar types — OD-15 note) |
 
+### 8.4 Phase 4 implementation notes (NON-NORMATIVE — recorded facts of what shipped, not new approvals)
+
+Scope delivered 2026-11-11: `src/core/db/schema.sql`, `src/core/db/local-store.ts`, `src/core/data/seed-domains.txt` (comments-only per OD-03), `scripts/copy-assets.ts`, `tests/helpers.ts`, `tests/local-store.test.ts`, `tests/seed-loader.test.ts`, and exactly one `package.json` change (`build` = `tsc && tsx scripts/copy-assets.ts`). No new dependencies; blueprint untouched.
+
+- **Connection configuration (OD-14 stays open):** `journal_mode=WAL` + `synchronous=NORMAL` (blueprint §7) asserted both in schema.sql and per-connection by LocalStore; `foreign_keys=ON` (no FK constraints exist yet — future-proofing only) and `busy_timeout=5000` are implementation defaults, not approvals.
+- **Validation primitives:** domains are trimmed + lowercased, must have ≥2 labels, ≤253 chars, RFC-style label pattern (`/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/` per label); IPs validated with `node:net.isIP` and lowercased (IPv6 canonicalization). Email *format* is NOT validated here — storage records the future engine's `normalized_email` verbatim (normalization is Phase 5, EX-09).
+- **Cache architecture (EX-07):** blueprint hot path honored — all membership lookups are `Set.has` on four RAM Sets; SQLite is the cold path. Caches mutate only after successful writes; `exportCaches()` returns snapshot copies (internal Sets never exposed); `refreshCaches()` re-reads SQLite (verified across two instances on one file).
+- **Seeding semantics:** `seedDomains()` = one transaction of `INSERT OR IGNORE` (pre-existing rows keep source/added_at; reported as `alreadyPresent`); `replaceBlockedDomains(source, domains)` = validate-all-then-transaction with strict INSERT, so any duplicate/UNIQUE error rolls the whole transaction back and preserves other sources (blueprint §5 item 11 "atomic RAM Set replacement"); auto-seed of an empty `blocked_domains` at construction (`autoSeedIfEmpty: false` disables).
+- **Seed file (OD-03 stays open):** shipped comments-only; a missing file returns `{ fileFound: false, …zeros }` instead of crashing; `totalLines` treats a trailing newline as a terminator, not an extra line.
+- **Retention (EX-24):** `purgeExpiredLogs(days = 30)` — parameterized `DELETE FROM verification_logs WHERE created_at < ?` (strictly older; the audit table ONLY — no blocklist/allowlist/intel rows are ever touched); initial sweep at open; daily `setInterval` that is `.unref()`-ed, overlap-guarded, and cleared by `close()`; `close()` is idempotent and every subsequent operation throws.
+- **Build assets (IC-05/AD-06):** `npm run build` copies runtime assets into the mirror-emit layout — `dist/src/core/db/schema.sql` + `dist/src/core/data/seed-domains.txt` — using pure `node:fs` (cross-platform, no new dependency); the compiled `dist/src/core/db/local-store.js` was smoke-tested from a foreign working directory.
+- **Path resolution:** module-relative defaults use `__dirname` when present (compiled CJS) with a `process.cwd()/src/core/db` fallback for ESM-only runners (e.g. Vitest); verified in both source and dist execution.
+- **Test isolation:** Vitest suites run in per-test temp dirs under `/tmp/opencode` (overridable via `DESS_TEST_TMP_DIR`, OS-temp fallback); zero network; `tests/` remains excluded from `tsc` (vitest transforms directly).
+
 ---
 
 ## 9. Open Decisions
@@ -302,7 +316,7 @@ Nothing in this section is silently converted into an approved decision. Every i
 |---|---|---|---|
 | OD-01 | ~~Entry-point fix strategy~~ | **RESOLVED this session** via §5.5 (IC-05) mechanism: `rootDir "./"` mirror emit + corrected `main`/`types`. Build confirmation scheduled at Phase 4 (first real sources). | — (build validation pending Phase 4) |
 | OD-02 | Final threat-intel source set: the 6 named projects (§13) require full IC-04 verification; "15+" claim unreconciled; which additional lists (if any) to adopt | `sources.ts` correctness; SP-03 repair without fabrication | Phase 5+ (sync) |
-| OD-03 | Seed-domain list provenance, licensing, refresh policy, and exact size ("~5,000" is unverifiable) | Legal exposure; offline first-run completeness | Phase 4 |
+| OD-03 | Seed-domain list provenance, licensing, refresh policy, and exact size ("~5,000" is unverifiable). *(Phase 4 note, 2026-11-11: the loader shipped provenance-agnostic with a comments-only `seed-domains.txt` — this decision remains OPEN for the actual list content.)* | Legal exposure; offline first-run completeness | Phase 5+ (sync) |
 | OD-04 | SMTP probe default state (`enableSmtpProbe` default `true` in blueprint) & exact failure behavior when `DESS_SMTP_HELO_DOMAIN` is unset/invalid (hard-refuse vs warn-and-disabling) | Safety/reputation posture aligned with IC-02 | Phase 5+ (standalone env) |
 | OD-05 | Standalone API hardening: TLS termination/reverse-proxy stance, rate limiting, admin-endpoint network exposure (separate key? localhost-only?) | RT-08 | Phase 5+ / Phase 12 |
 | OD-06 | Deployment targets & CI matrix: exact Node versions tested, OS matrix for `better-sqlite3` prebuilds. *(Minimum Node floor RESOLVED via AD-10: `>=22.12.0`, 2026-11-10 — local Node v22.23.1 satisfies it; only the CI/OS matrix remains open; no unrelated deployment question is closed by this.)* | RT-03 | Phase 12 |
@@ -313,7 +327,7 @@ Nothing in this section is silently converted into an approved decision. Every i
 | OD-11 | Test coverage targets & DNS/SMTP mocking strategy (Vitest module-mocking vs low-level socket stubs) | Test robustness for networked stages | Phase 4+ (unit tests) |
 | OD-12 | Ratify/tune risk weights & thresholds as-is (EX-16/EX-17/EX-15) or adjust after calibration data | RT-01 | Phase 5+ / Phase 12 |
 | OD-13 | Long-term portable distribution mechanism: copy-paste `src/core/` (blueprint EX-01/EX-28) vs npm subpath exports of the published package | Developer experience vs the copy-paste promise | Phase 5+ (docs) |
-| OD-14 | SQLite tuning details: `busy_timeout`, prepared-statement caching, possible write batching for velocity counters | RT-04 | Phase 4 / Phase 12 |
+| OD-14 | SQLite tuning details: `busy_timeout`, prepared-statement caching, possible write batching for velocity counters. *(Phase 4 note, 2026-11-11: implementation defaults shipped — WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout=5000`, prepared statements; tuning remains OPEN.)* | RT-04 | Phase 12 |
 | OD-15 | TypeScript/dependency major confirmation: *(Node-floor aspect RESOLVED via AD-10 — `>=22.12.0` adopted to retain `better-sqlite3@13` and `vitest@5`; engine conflict from the pre-commit audit is closed)*. Remaining open: TypeScript 7 (native compiler; blueprint draft was ^5.6.3) vs pinning; advanced majors `maxmind` 5, `dotenv` 18, `tldts` 7; `@types/tar` omission revisited when `scripts/fetch-asn.ts` is built. | Compiler/ABI behavior; first real compile will smoke-test | Phase 2 (validation) → Phase 5 |
 | OD-16 | Reconstruction scope for blueprint §2 ("Locked Architectural Decisions", SP-01): rebuild verbatim here in this record, or simply reference this §3 | Documentation completeness | Phase 13 (docs) |
 | OD-17 | Degraded-result semantics when DNS unreachable (which `VerificationResult` fields/nullopts encode it; no new API surface claimed) | IC-06 follow-through | Phase 5 (types) |
@@ -337,9 +351,10 @@ Nothing in this section is silently converted into an approved decision. Every i
 | 2026-11-10 | **Pre-commit audit executed:** branch renamed `master` → `main` (OD-19 resolved, no commit); staged set verified clean (15 files; no secrets, no generated output; lock↔manifest exact match; TS18003 empty-project build explained) | Operator directive | COMPLETE — commit still gated |
 | 2026-11-10 | **Node.js minimum version approved: `>=22.12.0` (AD-10)** — recorded in `package.json` `engines`; implementation floor supersedes blueprint's `Node v20+` (EX-05) going forward; blueprint untouched; related OD-06/OD-15 partially resolved (Node-floor aspect only) | Engine constraints of selected majors: `better-sqlite3@13` (≥22) and `vitest@5` (^22.12.0) | APPROVED |
 | 2026-11-10 | Lockfile synchronized with the new engines declaration via `npm install --package-lock-only --ignore-scripts`; verified: only the lockfile root `engines` line changed, all dependency versions identical in manifest, lockfile and `node_modules`; 0 vulnerabilities | Keep manifest/lock in agreement | EXECUTED |
+| 2026-11-11 | **Phase 4 implemented & verified (§8.4):** `schema.sql` (EX-21 §7 verbatim + WAL/NORMAL/foreign_keys/busy_timeout=5000), `local-store.ts` (RAM Set hot path, exact-domain allowlist precedence, seed loader, per-source bulk replacement, 30-day retention with unref'd daily timer, lifecycle guards), comments-only seed file (OD-03 open), `scripts/copy-assets.ts` + `build` = `tsc && tsx scripts/copy-assets.ts` (only package.json change), 45/45 Vitest tests, `tsc --noEmit` clean, dist assets + compiled smoke test verified; **no dependency changes** | Operator Phase 4 directive | EXECUTED — awaiting commit-gate review (AD-09) |
 | — | Open decisions: OD-02…OD-09, OD-11…OD-18 remain open; OD-01 & OD-19 resolved; OD-06/OD-15 partially resolved by AD-10 (Node floor only) | Require research or explicit approval | OPEN |
 
 ---
 
-✅ **Phase 0 & the authorized Phase 1/2/3 prefix work are complete and staged. Waiting on operator review; the first Git commit is a deliberate hold — not an omission.**
+✅ **Phase 0–3 bootstrap work is committed on `main` (`6a916bd`, `2895103`). Phase 4 — database & storage — is implemented and verified per §8.4. It is deliberately NOT committed: awaiting operator commit-gate review per AD-09.**
 
