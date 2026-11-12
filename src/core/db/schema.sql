@@ -144,4 +144,44 @@ CREATE TABLE IF NOT EXISTS intelligence_source_syncs (
     error           TEXT
 );
 
+-- 9. Automated temporary restrictions (Phase 5F-A; policy: DESS_DECISIONS.md
+--    §8.11). Deliberately SEPARATE from the four EX-21 operator lists above:
+--    creating, expiring or re-evaluating a temporary restriction never
+--    mutates blocked_domains/blocked_mx_hosts/blocked_mx_ips/allowed_domains.
+--    Scope is one of:
+--      'exact_email' — the exact normalized address (conservative default;
+--                      subject_label stays NULL to minimize stored PII —
+--                      only the SHA-256 hash identifies the subject)
+--      'domain'      — every address at the root domain (requires ≥2
+--                      independent high-confidence evidence families)
+--    subject_hash is SHA-256 (lowercase hex) of the subject string — a
+--    documented, standard hash, never a weak or invented scheme.
+--    Expiry is DETERMINISTIC by expires_at (Unix ms): consumers treat a row
+--    as inactive once expires_at <= now, even while active is still 1 —
+--    correctness never depends on a cleanup task. Rows may linger after
+--    expiry (audit trail) but are deactivated by lazy/maintenance sweeps.
+CREATE TABLE IF NOT EXISTS temporary_restrictions (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject_type     TEXT NOT NULL CHECK (subject_type IN ('exact_email','domain')),
+    subject_hash     TEXT NOT NULL CHECK (length(subject_hash) = 64),
+    subject_label    TEXT,                    -- domain only for 'domain' scope; NULL for 'exact_email'
+    reason_codes     TEXT NOT NULL,           -- JSON string[] of structured signal/reason codes
+    risk_score       INTEGER NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
+    risk_threshold   INTEGER NOT NULL CHECK (risk_threshold > 0),
+    policy_version   TEXT NOT NULL,
+    evidence_digest  TEXT NOT NULL CHECK (length(evidence_digest) = 64),
+    created_at       INTEGER NOT NULL,
+    expires_at       INTEGER NOT NULL CHECK (expires_at > created_at),
+    active           INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1))
+);
+
+-- At most ONE active restriction per (subject_type, subject). The partial
+-- unique index makes duplicate-active prevention a database invariant, safe
+-- under concurrent creators and across store instances.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_temp_restrictions_active_subject
+    ON temporary_restrictions(subject_type, subject_hash) WHERE active = 1;
+-- Expiry sweeps and due-restriction maintenance scans.
+CREATE INDEX IF NOT EXISTS idx_temp_restrictions_expires_at
+    ON temporary_restrictions(expires_at);
+
 CREATE INDEX IF NOT EXISTS idx_source_syncs_source_time ON intelligence_source_syncs(source_id, attempted_at);

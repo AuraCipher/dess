@@ -23,8 +23,9 @@ const EXPECTED_TABLES = [
   'domain_intelligence',
   'intelligence_source_syncs',
   'intelligence_sources',
+  'temporary_restrictions',
   'verification_logs',
-]; // Phase 5C additions included; kept alphabetically sorted (test sorts the DB side).
+]; // Phase 5C + Phase 5F-A additions included; kept alphabetically sorted (test sorts the DB side).
 
 const EXPECTED_INDEXES = [
   'idx_intelligence_asn_expires_at',
@@ -33,7 +34,9 @@ const EXPECTED_INDEXES = [
   'idx_logs_domain_time',
   'idx_logs_mxip_time',
   'idx_source_syncs_source_time',
-]; // Phase 5C additions included; kept alphabetically sorted (test sorts the DB side).
+  'idx_temp_restrictions_active_subject',
+  'idx_temp_restrictions_expires_at',
+]; // Phase 5C + Phase 5F-A additions included; kept alphabetically sorted (test sorts the DB side).
 
 let tempDir = '';
 
@@ -64,7 +67,7 @@ describe('LocalStore — initialization & schema', () => {
     expect(store.isClosed()).toBe(true);
   });
 
-  it('auto-creates the five EX-21 tables plus the Phase 5C tables with the exact columns', () => {
+  it('auto-creates the five EX-21 tables plus the Phase 5C/5F-A tables with the exact columns', () => {
     makeStore().close();
     const raw = inspectDatabase(dbPath());
     const tables = (
@@ -89,7 +92,7 @@ describe('LocalStore — initialization & schema', () => {
     raw.close();
   });
 
-  it('creates exactly the blueprint + Phase 5C indexes and no extra user objects', () => {
+  it('creates exactly the blueprint + Phase 5C/5F-A indexes and no extra user objects', () => {
     makeStore().close();
     const raw = inspectDatabase(dbPath());
     const indexes = (

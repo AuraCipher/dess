@@ -41,6 +41,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import type { DnsInspectionResult, DnsQueryStatus, MxRecordInfo } from '../engine/dns-intel';
 
@@ -869,6 +870,155 @@ function mapSyncRow(row: IntelligenceSourceSyncRow): IntelligenceSourceSyncRecor
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 5F-A: automated temporary restrictions (§8.11)                */
+/* ------------------------------------------------------------------ */
+
+/** Restriction scope: the exact normalized address, or the whole root domain. */
+export type TemporaryRestrictionSubjectType = 'exact_email' | 'domain';
+
+/**
+ * Approved policy duration: EXACTLY 7 days = 168 hours from creation
+ * (DESS_DECISIONS.md §8.11). Deliberately NOT configurable — the approved
+ * policy is fixed; tests advance the clock instead of weakening the value.
+ */
+export const TEMPORARY_RESTRICTION_DURATION_MS = 168 * 60 * 60 * 1000;
+
+/** Shape of a persisted temporary_restriction row as exposed to callers. */
+export interface TemporaryRestrictionRecord {
+  id: number;
+  subjectType: TemporaryRestrictionSubjectType;
+  /** SHA-256 hex (lowercase) of the subject string — never the raw subject. */
+  subjectHash: string;
+  /** The domain itself for 'domain' scope; NULL for 'exact_email' (minimize PII). */
+  subjectLabel: string | null;
+  /** Structured reason codes (signal codes / decision reasons), persisted as JSON. */
+  reasonCodes: string[];
+  riskScore: number;
+  riskThreshold: number;
+  policyVersion: string;
+  /** SHA-256 hex digest of the canonical evidence snapshot behind the decision. */
+  evidenceDigest: string;
+  /** Unix ms. */
+  createdAt: number;
+  /** Unix ms; created_at + TEMPORARY_RESTRICTION_DURATION_MS (fixed). */
+  expiresAt: number;
+  /** Stored flag; NOTE activity is judged by expiresAt against the clock, never by this flag alone. */
+  active: boolean;
+}
+
+/** Creation input. `subject` is the RAW subject (normalized email or domain); only its hash is stored. */
+export interface CreateTemporaryRestrictionInput {
+  subjectType: TemporaryRestrictionSubjectType;
+  subject: string;
+  reasonCodes: readonly string[];
+  riskScore: number;
+  riskThreshold: number;
+  policyVersion: string;
+  evidenceDigest: string;
+  /** Unix ms override for deterministic tests; default Date.now(). */
+  now?: number;
+}
+
+export interface CreateTemporaryRestrictionResult {
+  /** true = a new row was created; false = an identical active restriction already existed. */
+  created: boolean;
+  /** The newly created restriction, or the pre-existing active one on conflict. */
+  restriction: TemporaryRestrictionRecord;
+}
+
+interface TemporaryRestrictionRow {
+  id: number;
+  subject_type: string;
+  subject_hash: string;
+  subject_label: string | null;
+  reason_codes: string;
+  risk_score: number;
+  risk_threshold: number;
+  policy_version: string;
+  evidence_digest: string;
+  created_at: number;
+  expires_at: number;
+  active: number;
+}
+
+function requireSubjectType(value: unknown): TemporaryRestrictionSubjectType {
+  if (value !== 'exact_email' && value !== 'domain') {
+    throw new Error(`${LOG_TAG} subjectType must be 'exact_email' or 'domain'`);
+  }
+  return value;
+}
+
+function requireEvidenceDigest(value: unknown): string {
+  const digest = requireNonEmptyString(value, 'evidenceDigest', 64);
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new Error(`${LOG_TAG} evidenceDigest must be a lowercase SHA-256 hex digest (64 hex chars)`);
+  }
+  return digest;
+}
+
+function mapRestrictionRow(row: TemporaryRestrictionRow): TemporaryRestrictionRecord {
+  return {
+    id: row.id,
+    subjectType: requireSubjectType(row.subject_type),
+    subjectHash: row.subject_hash,
+    subjectLabel: row.subject_label,
+    reasonCodes: parseJsonStringArray(row.reason_codes),
+    riskScore: row.risk_score,
+    riskThreshold: row.risk_threshold,
+    policyVersion: row.policy_version,
+    evidenceDigest: row.evidence_digest,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    active: row.active === 1,
+  };
+}
+
+/** Small JSON string[] parser for persisted reason_codes (defensive: corrupt JSON ⇒ []). */
+function parseJsonStringArray(value: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((entry): entry is string => typeof entry === 'string');
+  } catch {
+    return [];
+  }
+}
+
+/** SHA-256 hex (lowercase) of a subject string — the only stored subject identity. */
+function hashSubject(subject: string): string {
+  return createHash('sha256').update(subject, 'utf8').digest('hex');
+}
+
+/** Cache key for the restriction RAM cache. */
+function restrictionCacheKey(subjectType: TemporaryRestrictionSubjectType, subjectHash: string): string {
+  return `${subjectType}:${subjectHash}`;
+}
+
+/**
+ * Validates a restriction subject and derives its stored identity:
+ * the SHA-256 hash plus (for domain scope only) the normalized domain label.
+ * Exact-email subjects are never stored in cleartext.
+ */
+function requireRestrictionSubject(
+  subjectType: TemporaryRestrictionSubjectType,
+  subject: unknown,
+): { hash: string; label: string | null } {
+  if (subjectType === 'domain') {
+    if (typeof subject !== 'string') throw new TypeError(`${LOG_TAG} subject must be a string`);
+    const domain = requireDomain(subject, 'subject');
+    return { hash: hashSubject(domain), label: domain };
+  }
+  const email = requireNonEmptyString(subject, 'subject', 320);
+  return { hash: hashSubject(email), label: null };
+}
+
+/** True for a SQLite UNIQUE-constraint violation (better-sqlite3 SqliteError). */
+function isUniqueConstraintError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT') && code.includes('UNIQUE');
+}
+
 /** Bulk-import normalizers: an entry that cannot be normalized counts as invalid. */
 function normalizeDomainEntry(entry: unknown): string | null {
   if (typeof entry !== 'string') return null;
@@ -912,6 +1062,17 @@ export class LocalStore {
   private readonly blockedMxHostsCache = new Set<string>();
   private readonly blockedMxIpsCache = new Set<string>();
   private readonly allowedDomainsCache = new Set<string>();
+
+  /**
+   * Phase 5F-A: temporary-restriction RAM cache, keyed `subjectType:hash`.
+   * Activity is ALWAYS judged by `expiresAt > now` at read time — an entry
+   * whose expiry has passed can never enforce a restriction, so expiry
+   * correctness never depends on cache maintenance. Cache misses always
+   * fall through to SQLite, so restrictions created by other store
+   * instances stay visible; `refreshCaches()` re-syncs the map wholesale.
+   * Negative lookups are never cached.
+   */
+  private readonly temporaryRestrictionsCache = new Map<string, TemporaryRestrictionRecord>();
 
   private readonly db: Database.Database;
 
@@ -962,6 +1123,15 @@ export class LocalStore {
   private stmtCountIntelligenceSources!: Database.Statement;
   private stmtCountEnabledIntelligenceSources!: Database.Statement;
   private stmtCountIntelligenceSourceSyncs!: Database.Statement;
+
+  /* Phase 5F-A: temporary restrictions. */
+  private stmtInsertTemporaryRestriction!: Database.Statement;
+  private stmtExpireRestrictionsBySubject!: Database.Statement;
+  private stmtSelectDueRestrictions!: Database.Statement;
+  private stmtDeactivateRestrictionByRowid!: Database.Statement;
+  private stmtSelectActiveRestriction!: Database.Statement;
+  private stmtSelectRestrictionByRowid!: Database.Statement;
+  private stmtSelectAllActiveRestrictions!: Database.Statement;
 
   constructor(options: LocalStoreOptions = {}) {
     const opts = {
@@ -1093,6 +1263,16 @@ export class LocalStore {
     this.allowedDomainsCache.clear();
     for (const row of this.stmtSelectAllAllowedDomains.all() as Array<{ domain: string }>) {
       this.allowedDomainsCache.add(row.domain);
+    }
+    /* Phase 5F-A: reload the restriction cache from disk — `refreshCaches()`
+     * picks up restrictions created or expired by other store instances.
+     * Only rows that are active AND unexpired (expires_at > now) are loaded;
+     * activity continues to be judged against the clock at read time. */
+    this.temporaryRestrictionsCache.clear();
+    const liveRestrictions = this.stmtSelectAllActiveRestrictions.all(Date.now(), -1) as TemporaryRestrictionRow[];
+    for (const row of liveRestrictions) {
+      const record = mapRestrictionRow(row);
+      this.temporaryRestrictionsCache.set(restrictionCacheKey(record.subjectType, record.subjectHash), record);
     }
   }
 
@@ -1287,6 +1467,191 @@ export class LocalStore {
     const result = applyReplacement(normalized); // throws → full rollback by better-sqlite3
     this.reloadCachesFromDb();
     return result;
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 5F-A: automated temporary restrictions (§8.11)              */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Creates a seven-day temporary restriction (fixed duration:
+   * TEMPORARY_RESTRICTION_DURATION_MS — the approved policy is not
+   * configurable). Guarantees:
+   *   - ALL input validation happens BEFORE the transaction opens;
+   *   - a lazy subject sweep runs INSIDE the transaction, so an
+   *     expired-but-unswept row can never block creation;
+   *   - duplicate-active prevention is enforced by the partial unique
+   *     index `idx_temp_restrictions_active_subject` — a database
+   *     invariant, safe under concurrency and across instances; on a
+   *     lost cross-instance race the pre-existing active row is returned
+   *     with created=false (one bounded retry);
+   *   - the RAM cache is updated only AFTER a successful commit, so a
+   *     failed transaction can never leave RAM and disk inconsistent;
+   *   - never touches the four EX-21 operator lists (permanent blocks
+   *     and the allowlist are untouched by temporary restrictions).
+   */
+  public createTemporaryRestriction(input: CreateTemporaryRestrictionInput): CreateTemporaryRestrictionResult {
+    this.assertOpen();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} input must be an object`);
+    }
+    const subjectType = requireSubjectType(input.subjectType);
+    const { hash, label } = requireRestrictionSubject(subjectType, input.subject);
+    const reasonCodes = requireStringArray(input.reasonCodes, 'reasonCodes');
+    if (reasonCodes.length === 0) {
+      throw new Error(`${LOG_TAG} reasonCodes must contain at least one code`);
+    }
+    for (const code of reasonCodes) {
+      if (code.trim().length === 0) throw new Error(`${LOG_TAG} reasonCodes must not contain empty entries`);
+      if (code.length > 128) throw new Error(`${LOG_TAG} reasonCodes entries must not exceed 128 characters`);
+    }
+    if (!Number.isInteger(input.riskScore) || input.riskScore < 0 || input.riskScore > 100) {
+      throw new Error(`${LOG_TAG} riskScore must be an integer in the 0–100 range`);
+    }
+    if (!Number.isInteger(input.riskThreshold) || input.riskThreshold <= 0) {
+      throw new Error(`${LOG_TAG} riskThreshold must be a positive integer`);
+    }
+    const policyVersion = requireNonEmptyString(input.policyVersion, 'policyVersion', 64);
+    const evidenceDigest = requireEvidenceDigest(input.evidenceDigest);
+    const createdAt = resolveNow(input.now, 'now override');
+    const expiresAt = createdAt + TEMPORARY_RESTRICTION_DURATION_MS;
+    const reasonCodesJson = JSON.stringify(reasonCodes);
+    const key = restrictionCacheKey(subjectType, hash);
+
+    const attemptCreation = this.db.transaction((): { created: boolean; row: TemporaryRestrictionRow } => {
+      /* Lazy sweep for THIS subject: due active rows become inactive first,
+       * so the partial unique index never blocks a legitimately fresh
+       * restriction behind an expired one. */
+      this.stmtExpireRestrictionsBySubject.run(subjectType, hash, createdAt);
+      const existing = this.stmtSelectActiveRestriction.get(subjectType, hash) as
+        | TemporaryRestrictionRow
+        | undefined;
+      if (existing !== undefined) {
+        return { created: false, row: existing };
+      }
+      const result = this.stmtInsertTemporaryRestriction.run(
+        subjectType,
+        hash,
+        label,
+        reasonCodesJson,
+        input.riskScore,
+        input.riskThreshold,
+        policyVersion,
+        evidenceDigest,
+        createdAt,
+        expiresAt,
+      );
+      const inserted = this.stmtSelectRestrictionByRowid.get(result.lastInsertRowid) as TemporaryRestrictionRow;
+      return { created: true, row: inserted };
+    });
+
+    let outcome: { created: boolean; row: TemporaryRestrictionRow };
+    try {
+      outcome = attemptCreation();
+    } catch (error) {
+      /* Cross-instance race: another creator committed an active row between
+       * our sweep and our insert. One bounded retry — the sweep inside the
+       * retry expires the conflicting row if it is actually due, otherwise
+       * the select returns the genuine active row. Any further conflict
+       * propagates (it cannot be resolved conservatively here). */
+      if (!isUniqueConstraintError(error)) throw error;
+      outcome = attemptCreation();
+    }
+
+    const record = mapRestrictionRow(outcome.row);
+    this.temporaryRestrictionsCache.set(key, record); // cache only after commit
+    return { created: outcome.created, restriction: record };
+  }
+
+  /**
+   * Hot-path lookup: the active (unexpired) restriction for a subject, or
+   * null. Activity is judged by `expiresAt > now` — never by the stored
+   * active flag alone — so an expired row can never enforce a restriction
+   * regardless of cache or sweep state. Cache hits answer without SQLite;
+   * misses consult SQLite (so other instances' creations stay visible);
+   * negative results are never cached.
+   */
+  public findActiveRestriction(
+    subjectType: TemporaryRestrictionSubjectType,
+    subject: string,
+    options: { now?: number } = {},
+  ): TemporaryRestrictionRecord | null {
+    this.assertOpen();
+    const type = requireSubjectType(subjectType);
+    if (typeof subject !== 'string' || subject.trim().length === 0) {
+      throw new Error(`${LOG_TAG} subject must be a non-empty string`);
+    }
+    const now = resolveNow(options.now, 'now override');
+    /* Same subject identity derivation as creation (domain scope is
+     * normalized before hashing) so lookups always match stored rows. */
+    const { hash } = requireRestrictionSubject(type, subject);
+    const key = restrictionCacheKey(type, hash);
+
+    const cached = this.temporaryRestrictionsCache.get(key);
+    if (cached !== undefined) {
+      if (cached.expiresAt > now) return cached;
+      this.temporaryRestrictionsCache.delete(key); // housekeeping; answer below is already null
+      return null;
+    }
+
+    const row = this.stmtSelectActiveRestriction.get(type, hash) as TemporaryRestrictionRow | undefined;
+    if (row === undefined) return null;
+    const record = mapRestrictionRow(row);
+    if (record.expiresAt <= now) {
+      /* Expired but not yet swept: inactive for every caller (the creation
+       * path sweeps it before any fresh insert). No write happens here —
+       * the hot path must not take a write lock per verification. */
+      return null;
+    }
+    this.temporaryRestrictionsCache.set(key, record);
+    return record;
+  }
+
+  /**
+   * Explicit maintenance: deactivates every active row whose expiry has
+   * passed (active=1 AND expires_at <= now) and evicts them from the RAM
+   * cache after the commit. Expiry CORRECTNESS never depends on this call
+   * (all readers judge by expiresAt); it exists to reclaim the partial
+   * unique index and keep the table tidy. Expired rows are not deleted —
+   * they linger as an audit trail until a future retention policy (open).
+   *
+   * @returns the number of rows deactivated.
+   */
+  public expireDueRestrictions(options: { now?: number; limit?: number } = {}): number {
+    this.assertOpen();
+    const now = resolveNow(options.now, 'now override');
+    const limit = this.resolveScanLimit(options.limit);
+    const sweep = this.db.transaction(() => {
+      const due = this.stmtSelectDueRestrictions.all(now, limit) as Array<{
+        id: number;
+        subject_type: string;
+        subject_hash: string;
+      }>;
+      for (const row of due) {
+        this.stmtDeactivateRestrictionByRowid.run(row.id);
+      }
+      return due;
+    });
+    const due = sweep(); // throws → full rollback
+    /* Cache eviction AFTER a successful commit. */
+    for (const row of due) {
+      this.temporaryRestrictionsCache.delete(
+        restrictionCacheKey(requireSubjectType(row.subject_type), row.subject_hash),
+      );
+    }
+    return due.length;
+  }
+
+  /**
+   * Currently active (active=1 AND expires_at > now) restrictions, oldest
+   * first. Read-only, local; expiry is judged against the clock.
+   */
+  public listActiveTemporaryRestrictions(options: { now?: number; limit?: number } = {}): TemporaryRestrictionRecord[] {
+    this.assertOpen();
+    const now = resolveNow(options.now, 'now override');
+    const limit = this.resolveScanLimit(options.limit);
+    const rows = this.stmtSelectAllActiveRestrictions.all(now, limit) as TemporaryRestrictionRow[];
+    return rows.map(mapRestrictionRow);
   }
 
   /* ---------------------------------------------------------------- */
@@ -2448,6 +2813,38 @@ export class LocalStore {
       'SELECT COUNT(*) AS n FROM intelligence_sources WHERE enabled = 1',
     );
     this.stmtCountIntelligenceSourceSyncs = this.db.prepare('SELECT COUNT(*) AS n FROM intelligence_source_syncs');
+
+    /* Phase 5F-A: temporary restrictions. The lazy subject sweep runs inside
+     * the creation transaction so an expired-but-unswept row can never block
+     * a new insert (the partial unique index only sees active=1 rows). */
+    this.stmtInsertTemporaryRestriction = this.db.prepare(`
+      INSERT INTO temporary_restrictions (
+        subject_type, subject_hash, subject_label, reason_codes,
+        risk_score, risk_threshold, policy_version, evidence_digest,
+        created_at, expires_at, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    `);
+    this.stmtExpireRestrictionsBySubject = this.db.prepare(`
+      UPDATE temporary_restrictions SET active = 0
+      WHERE subject_type = ? AND subject_hash = ? AND active = 1 AND expires_at <= ?
+    `);
+    this.stmtSelectDueRestrictions = this.db.prepare(
+      'SELECT rowid AS id, subject_type, subject_hash FROM temporary_restrictions WHERE active = 1 AND expires_at <= ? ORDER BY expires_at ASC LIMIT ?',
+    );
+    this.stmtDeactivateRestrictionByRowid = this.db.prepare(
+      'UPDATE temporary_restrictions SET active = 0 WHERE rowid = ?',
+    );
+    /* Uses the partial unique index (active = 1 arm); the expires_at filter
+     * keeps expired-but-unswept rows from ever being reported or cached. */
+    this.stmtSelectActiveRestriction = this.db.prepare(
+      'SELECT rowid AS id, * FROM temporary_restrictions WHERE subject_type = ? AND subject_hash = ? AND active = 1',
+    );
+    this.stmtSelectRestrictionByRowid = this.db.prepare(
+      'SELECT rowid AS id, * FROM temporary_restrictions WHERE rowid = ?',
+    );
+    this.stmtSelectAllActiveRestrictions = this.db.prepare(
+      'SELECT rowid AS id, * FROM temporary_restrictions WHERE active = 1 AND expires_at > ? ORDER BY created_at ASC, id ASC LIMIT ?',
+    );
   }
 
   private countRows(stmt: Database.Statement): number {
