@@ -17,11 +17,15 @@
  *     (mail.localhost/localhost) is ever invented; a missing or invalid HELO
  *     configuration refuses to probe (hard failure at construction).
  *   - EX-12 circuit breaker: five consecutive probes failing with
- *     ECONNREFUSED or ETIMEDOUT (or an expired connect deadline, the
- *     silent-drop equivalent) disable Port-25 probing for the remainder of
- *     the process lifetime. The state is process-wide and shared by every
- *     prober instance; isolated instances for tests are available through
- *     dependency injection only. There is no reset mechanism.
+ *     ECONNREFUSED or timing out during ANY active probing phase (connect,
+ *     greeting, EHLO, MAIL FROM, RCPT — a stage deadline expiring before the
+ *     recipient result is determined is a structured ETIMEDOUT) disable
+ *     Port-25 probing for the remainder of the process lifetime. QUIT
+ *     cleanup after the recipient result never counts: by then the probe
+ *     outcome is settled and the session can only complete, never fail.
+ *     The state is process-wide and shared by every prober instance;
+ *     isolated instances for tests are available through dependency
+ *     injection only. There is no reset mechanism.
  *   - EX-13 greylisting: 4xx replies are neutral/indeterminate.
  *   - GRACEFUL DEGRADATION: every network/protocol outcome — timeouts,
  *     4xx, malformed replies, socket failures — is a structured result;
@@ -203,12 +207,16 @@ export const defaultSocketFactory: SmtpSocketFactory = ({ host, port }) => {
 /* ------------------------------------------------------------------ */
 
 /**
- * Process-lifetime Port-25 breaker. A qualifying failure is a probe that
- * failed with `ECONNREFUSED` or `ETIMEDOUT` (or an expired CONNECT-phase
- * deadline — the silent-drop equivalent of ETIMEDOUT). Any attempted probe
- * whose outcome does not fail with one of those errors resets the
- * consecutive counter (EX-12 as approved). Once open: no new SMTP
- * connections for the remainder of the process lifetime; there is no reset.
+ * Process-lifetime Port-25 breaker. A qualifying failure is a probe attempt
+ * that failed with `ECONNREFUSED` or timed out (`ETIMEDOUT`) during an ACTIVE
+ * probing phase — connect, greeting, EHLO, MAIL FROM or RCPT response (a
+ * stage deadline expiring before the recipient result is determined is
+ * reported as the structured `ETIMEDOUT` failure). QUIT cleanup after the
+ * recipient result can never qualify: by then the session is settled and
+ * only completes. Any attempted probe whose outcome does not fail with one
+ * of those errors resets the consecutive counter (EX-12 as approved). Once
+ * open: no new SMTP connections for the remainder of the process lifetime;
+ * there is no reset.
  */
 export interface SmtpCircuitBreaker {
   isOpen(): boolean;
@@ -633,11 +641,17 @@ export class SmtpProber {
       };
 
       const isQualifyingFailure = (errorCode: string | null): boolean => {
-        if (errorCode === 'ECONNREFUSED') return true;
-        // ETIMEDOUT counts while the connect phase is still pending (port
-        // blocked / silent drop). Mid-session stalls reset instead: the
-        // port was demonstrably open.
-        return errorCode === 'ETIMEDOUT' && !connected;
+        // EX-12 audited contract (2026-11-12): ECONNREFUSED and ANY
+        // pre-settlement ETIMEDOUT qualify — a stall at an active probing
+        // stage (connect, greeting, EHLO, MAIL FROM, RCPT) is the same
+        // silent-drop evidence as a connect timeout, and a deadline that
+        // expires while waiting for the recipient result is likewise a
+        // failed probe. QUIT cleanup can never reach this check: the
+        // recipient result settles the session via finishWithQuit (which
+        // records a completed, non-qualifying attempt), after which
+        // failOnce is a no-op and the post-QUIT grace deadline never calls
+        // recordAttempt.
+        return errorCode === 'ECONNREFUSED' || errorCode === 'ETIMEDOUT';
       };
 
       const resolveReplyWaiter = (): void => {

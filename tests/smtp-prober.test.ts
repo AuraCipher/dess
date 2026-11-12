@@ -445,7 +445,7 @@ describe('B. protocol state machine', () => {
     expect(server.received).toEqual([]); // no commands were sent
   });
 
-  it('a silent server hits the response deadline (greeting_timeout, non-qualifying)', async () => {
+  it('a silent server hits the greeting deadline and counts once toward the breaker', async () => {
     const server = await startFakeSmtp({ greeting: null });
     openServers.push(server);
     const prober = makeProber({ port: server.port, smtpTimeoutMs: 120 });
@@ -455,8 +455,9 @@ describe('B. protocol state machine', () => {
     expect(result.isCatchAll).toBeNull();
     expect(result.errorCode).toBe('ETIMEDOUT');
     expect(result.durationMs).toBeLessThan(1000);
-    // The connect phase succeeded, so this stall does NOT feed the breaker.
-    expect(prober.breaker.consecutiveFailures()).toBe(0);
+    // Audited EX-12 contract: a greeting deadline on an ESTABLISHED
+    // connection is a qualifying ETIMEDOUT failure — exactly once.
+    expect(prober.breaker.consecutiveFailures()).toBe(1);
   });
 
   it('a malformed reply line is a protocol error', async () => {
@@ -574,6 +575,7 @@ describe('B. protocol state machine', () => {
     expect(result.reason).toBe('connect_timeout');
     expect(result.errorCode).toBe('ETIMEDOUT');
     expect(result.isCatchAll).toBeNull();
+    expect(prober.breaker.consecutiveFailures()).toBe(1); // connect ETIMEDOUT counts once
     expect(sockets[0].destroyed).toBe(true); // cleanup on deadline
     expect(sockets[0].written).toEqual([]); // nothing sent
   });
@@ -827,7 +829,7 @@ describe('D. circuit breaker (EX-12)', () => {
     expect(breaker.consecutiveFailures()).toBe(4);
   });
 
-  it('a mid-session stall (post-connect deadline) does NOT qualify for the breaker', async () => {
+  it('a mid-session stall after a successful connect QUALIFIES for the breaker', async () => {
     const breaker = createCircuitBreaker();
     const refused = fakeSocketFactory(refusedSocket);
     const refusedProber = makeProber({ socketFactory: refused.factory, breaker });
@@ -839,7 +841,243 @@ describe('D. circuit breaker (EX-12)', () => {
     const stallProber = makeProber({ port: server.port, smtpTimeoutMs: 100, breaker });
     const result = await stallProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
     expect(result.reason).toBe('greeting_timeout');
-    expect(breaker.consecutiveFailures()).toBe(0); // connect succeeded → reset
+    expect(result.errorCode).toBe('ETIMEDOUT');
+    // Audited EX-12 contract: the TCP connection was established, but the
+    // greeting deadline is still a qualifying timeout — the streak grows.
+    expect(breaker.consecutiveFailures()).toBe(3);
+  });
+
+  it('a deadline at every active reply stage (EHLO, MAIL FROM, RCPT) counts once each', async () => {
+    // Servers that answer up to N stages and then go silent: the connection
+    // is always ESTABLISHED before the stall — the audited contract counts
+    // these ETIMEDOUT failures exactly like connect-phase ones.
+    const silentAfter = (stagesAnswered: number): LineScript => {
+      let answered = 0;
+      return (line, reply) => {
+        if (answered >= stagesAnswered) return; // stay silent from here on
+        if (line.startsWith('EHLO')) {
+          answered += 1;
+          reply('250-fake.test\r\n250 OK\r\n');
+        } else if (line.startsWith('MAIL FROM')) {
+          answered += 1;
+          reply('250 OK\r\n');
+        } else if (line.startsWith('RCPT TO')) {
+          answered += 1;
+          reply('250 OK\r\n');
+        }
+      };
+    };
+    const breaker = createCircuitBreaker();
+    const cases = [
+      { name: 'EHLO deadline', greeting: undefined, script: silentAfter(0), reason: 'ehlo_timeout' },
+      { name: 'MAIL FROM deadline', greeting: undefined, script: silentAfter(1), reason: 'mail_timeout' },
+      { name: 'RCPT deadline', greeting: undefined, script: silentAfter(2), reason: 'rcpt_timeout' },
+    ] as const;
+    // (greeting stage covered separately above; here EHLO/MAIL/RCPT: 1 → 3)
+    for (const { name, greeting, script, reason } of cases) {
+      const server = await startFakeSmtp({ greeting, script });
+      openServers.push(server);
+      const prober = makeProber({ port: server.port, smtpTimeoutMs: 100, breaker });
+      const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+      expect(result.reason, name).toBe(reason);
+      expect(result.errorCode, name).toBe('ETIMEDOUT');
+      expect(result.status, name).toBe('unavailable');
+    }
+    expect(breaker.consecutiveFailures()).toBe(3); // one increment per stage-timeout probe
+  });
+
+  it('an ETIMEDOUT socket error after connect (mid-session) also qualifies', async () => {
+    const breaker = createCircuitBreaker();
+    const { factory } = fakeSocketFactory(
+      () =>
+        new FakeSocket((socket) => {
+          socket.emit('connect'); // established, then the peer times out mid-session
+          setTimeout(() => {
+            socket.emit('error', socketError('ETIMEDOUT'));
+            socket.emit('close');
+          }, 5);
+        }),
+    );
+    const prober = makeProber({ port: 9999, smtpTimeoutMs: 250, socketFactory: factory, breaker });
+    const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(result.reason).toBe('connect_error');
+    expect(result.errorCode).toBe('ETIMEDOUT');
+    expect(breaker.consecutiveFailures()).toBe(1); // error AND close events ⇒ still exactly one
+  });
+
+  it('five consecutive qualifying failures across different phases open the breaker', async () => {
+    const breaker = createCircuitBreaker();
+    // Phase 1+2: connection refused (connect phase).
+    const refused = fakeSocketFactory(refusedSocket);
+    const refusedProber = makeProber({ socketFactory: refused.factory, breaker });
+    await refusedProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    await refusedProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(breaker.consecutiveFailures()).toBe(2);
+    // Phase 3: greeting deadline (silent server).
+    const silentGreeting = await startFakeSmtp({ greeting: null });
+    openServers.push(silentGreeting);
+    await makeProber({ port: silentGreeting.port, smtpTimeoutMs: 80, breaker }).probe({
+      domain: DOMAIN,
+      primaryMxHost: '127.0.0.1',
+    });
+    expect(breaker.consecutiveFailures()).toBe(3);
+    // Phase 4: EHLO deadline (greeting answered, then silence).
+    const silentAfter = (stagesAnswered: number): LineScript => {
+      let answered = 0;
+      return (line, reply) => {
+        if (answered >= stagesAnswered) return;
+        if (line.startsWith('EHLO')) {
+          answered += 1;
+          reply('250-fake.test\r\n250 OK\r\n');
+        } else if (line.startsWith('MAIL FROM')) {
+          answered += 1;
+          reply('250 OK\r\n');
+        } else if (line.startsWith('RCPT TO')) {
+          answered += 1;
+          reply('250 OK\r\n');
+        }
+      };
+    };
+    const silentEhlo = await startFakeSmtp({ script: silentAfter(0) });
+    openServers.push(silentEhlo);
+    await makeProber({ port: silentEhlo.port, smtpTimeoutMs: 80, breaker }).probe({
+      domain: DOMAIN,
+      primaryMxHost: '127.0.0.1',
+    });
+    expect(breaker.consecutiveFailures()).toBe(4);
+    // Phase 5: RCPT deadline (greeting/EHLO/MAIL answered, then silence).
+    const silentRcpt = await startFakeSmtp({ script: silentAfter(2) });
+    openServers.push(silentRcpt);
+    const fifth = await makeProber({ port: silentRcpt.port, smtpTimeoutMs: 80, breaker }).probe({
+      domain: DOMAIN,
+      primaryMxHost: '127.0.0.1',
+    });
+    expect(fifth.reason).toBe('rcpt_timeout');
+    expect(breaker.isOpen()).toBe(true); // 5 consecutive qualifying failures
+    expect(breaker.consecutiveFailures()).toBe(SMTP_BREAKER_THRESHOLD);
+  });
+
+  it('the overall deadline expiring during the RCPT wait counts as a qualifying ETIMEDOUT', async () => {
+    // The overall budget is consumed stage by stage; it expires while the
+    // recipient reply is still pending — before the recipient result exists.
+    const breaker = createCircuitBreaker();
+    const slowScript: LineScript = (line, reply) => {
+      if (line.startsWith('EHLO')) setTimeout(() => reply('250-fake.test\r\n250 OK\r\n'), 40);
+      else if (line.startsWith('MAIL FROM')) setTimeout(() => reply('250 OK\r\n'), 40);
+      else if (line.startsWith('RCPT TO')) setTimeout(() => reply('250 OK\r\n'), 200); // past the deadline
+    };
+    const server = await startFakeSmtp({ script: slowScript });
+    openServers.push(server);
+    const prober = makeProber({ port: server.port, smtpTimeoutMs: 150, breaker });
+    const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(result.status).toBe('unavailable');
+    expect(result.reason).toBe('rcpt_timeout'); // deadline hit inside the RCPT wait
+    expect(result.errorCode).toBe('ETIMEDOUT');
+    expect(result.isCatchAll).toBeNull();
+    expect(breaker.consecutiveFailures()).toBe(1); // qualifies exactly once
+  });
+
+  it('a QUIT cleanup timeout after the recipient response does not count', async () => {
+    const breaker = createCircuitBreaker();
+    const refused = fakeSocketFactory(refusedSocket);
+    const refusedProber = makeProber({ socketFactory: refused.factory, breaker });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await refusedProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    }
+    expect(breaker.consecutiveFailures()).toBe(4);
+    // The server answers the whole probe INCLUDING the recipient, but never
+    // answers QUIT — the post-result grace deadline is the only way out.
+    const script: LineScript = (line, reply) => {
+      if (line.startsWith('EHLO')) reply('250-fake.test\r\n250 OK\r\n');
+      else if (line.startsWith('MAIL FROM')) reply('250 OK\r\n');
+      else if (line.startsWith('RCPT TO')) reply('250 OK\r\n');
+      // QUIT: no answer, ever.
+    };
+    const server = await startFakeSmtp({ script });
+    openServers.push(server);
+    const prober = makeProber({ port: server.port, smtpTimeoutMs: 80, breaker });
+    const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(result.status).toBe('catch_all'); // the recipient result stands
+    expect(result.isCatchAll).toBe(true);
+    expect(result.reason).toBe('rcpt_accepted');
+    // If the QUIT deadline counted, this would be 5 and the breaker would
+    // open. Instead the completed probe RESETS the streak to zero.
+    expect(breaker.isOpen()).toBe(false);
+    expect(breaker.consecutiveFailures()).toBe(0);
+  });
+
+  it('four qualifying failures followed by a 451 greylist reset the counter', async () => {
+    const breaker = createCircuitBreaker();
+    const refused = fakeSocketFactory(refusedSocket);
+    const refusedProber = makeProber({ socketFactory: refused.factory, breaker });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await refusedProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    }
+    expect(breaker.consecutiveFailures()).toBe(4);
+    const script: LineScript = (line, reply) => {
+      if (line.startsWith('EHLO')) reply('250-fake.test\r\n250 OK\r\n');
+      else if (line.startsWith('MAIL FROM')) reply('250 OK\r\n');
+      else if (line.startsWith('RCPT TO')) reply('451 4.7.1 greylisted, try again later\r\n');
+      else if (line === 'QUIT') reply('221 bye\r\n');
+    };
+    const server = await startFakeSmtp({ script });
+    openServers.push(server);
+    const prober = makeProber({ port: server.port, breaker });
+    const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(result.status).toBe('indeterminate'); // EX-13: 4xx is neutral
+    expect(result.reason).toBe('rcpt_greylisted');
+    expect(result.isCatchAll).toBeNull();
+    expect(breaker.consecutiveFailures()).toBe(0); // completed ⇒ reset
+    expect(breaker.isOpen()).toBe(false);
+  });
+
+  it('four qualifying failures followed by a 550 recipient rejection reset the counter', async () => {
+    const breaker = createCircuitBreaker();
+    const refused = fakeSocketFactory(refusedSocket);
+    const refusedProber = makeProber({ socketFactory: refused.factory, breaker });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await refusedProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    }
+    expect(breaker.consecutiveFailures()).toBe(4);
+    const script: LineScript = (line, reply) => {
+      if (line.startsWith('EHLO')) reply('250-fake.test\r\n250 OK\r\n');
+      else if (line.startsWith('MAIL FROM')) reply('250 OK\r\n');
+      else if (line.startsWith('RCPT TO')) reply('550 5.1.1 mailbox unavailable\r\n');
+      else if (line === 'QUIT') reply('221 bye\r\n');
+    };
+    const server = await startFakeSmtp({ script });
+    openServers.push(server);
+    const prober = makeProber({ port: server.port, breaker });
+    const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(result.status).toBe('rejected');
+    expect(result.isCatchAll).toBe(false);
+    expect(breaker.consecutiveFailures()).toBe(0); // completed ⇒ reset
+    expect(breaker.isOpen()).toBe(false);
+  });
+
+  it('four qualifying failures followed by a neutral completed response reset the counter', async () => {
+    const breaker = createCircuitBreaker();
+    const refused = fakeSocketFactory(refusedSocket);
+    const refusedProber = makeProber({ socketFactory: refused.factory, breaker });
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await refusedProber.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    }
+    expect(breaker.consecutiveFailures()).toBe(4);
+    const script: LineScript = (line, reply) => {
+      if (line.startsWith('EHLO')) reply('250-fake.test\r\n250 OK\r\n');
+      else if (line.startsWith('MAIL FROM')) reply('250 OK\r\n');
+      else if (line.startsWith('RCPT TO')) reply('554 5.7.1 unexpected policy response\r\n');
+      else if (line === 'QUIT') reply('221 bye\r\n');
+    };
+    const server = await startFakeSmtp({ script });
+    openServers.push(server);
+    const prober = makeProber({ port: server.port, breaker });
+    const result = await prober.probe({ domain: DOMAIN, primaryMxHost: '127.0.0.1' });
+    expect(result.status).toBe('indeterminate'); // ambiguous, completed with QUIT
+    expect(result.reason).toBe('rcpt_unexpected');
+    expect(result.isCatchAll).toBeNull();
+    expect(breaker.consecutiveFailures()).toBe(0); // completed ⇒ reset
+    expect(breaker.isOpen()).toBe(false);
   });
 
   it('after opening, later probes create no socket and return breaker_open', async () => {
