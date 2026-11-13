@@ -992,3 +992,148 @@ describe('dedup, audit and intelligence metadata', () => {
     store.close();
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* G. Velocity grounding & threshold reachability (audit regressions)  */
+/* ------------------------------------------------------------------ */
+
+describe('velocity grounding & threshold reachability (audit 2026-11-13)', () => {
+  it('mxIpSpike confirmed by the provider is clamped to unavailable when the inspection produced NO primary MX IP', async () => {
+    /* MX host resolved but its IP lookup timed out: primaryMxIp is null.
+     * A provider answering 'confirmed' for BOTH spikes would otherwise add
+     * +60; only the domain spike is grounded. Unclamped this evidence would
+     * reach 10 + 60 = 70 and trigger — the clamp keeps it at 10 + 30 = 40. */
+    const harness = makeHarness({
+      inspection: okInspection({
+        dnsStatus: 'degraded',
+        hasSpf: false,
+        hasDmarc: false,
+        primaryMxIpStatus: 'timeout',
+        primaryMxIp: null,
+        primaryMxIps: [],
+      }),
+      velocity: BOTH_SPIKES,
+      asn: false,
+    });
+    const outcome = await harness.pipeline.verify(EMAIL);
+    expect(harness.velocity.calls).toHaveLength(1);
+    expect(harness.velocity.calls[0].primaryMxIp).toBeNull(); // the provider still sees the missing IP
+    const domainSpike = outcome.signals.find((finding) => finding.signal === 'DOMAIN_VELOCITY_SPIKE');
+    const mxIpSpike = outcome.signals.find((finding) => finding.signal === 'MX_IP_VELOCITY_SPIKE');
+    expect(domainSpike).toMatchObject({ status: 'applied', points: 30 }); // domain velocity is still measurable
+    expect(mxIpSpike).toMatchObject({ status: 'unavailable', points: 0 });
+    expect(outcome.preliminaryScore).toBe(40); // SPF 5 + DMARC 5 + domain spike 30 — NOT 70
+    expect(outcome.riskScore).toBe(40);
+    expect(outcome.investigation.triggered).toBe(false);
+    expect(outcome.restriction).toBeNull();
+    expect(outcome.blockReason).toBe('cleared');
+    harness.store.close();
+  });
+
+  it('the grounding invariant also holds when the whole DNS stage is unavailable (no dnsIntel)', async () => {
+    const harness = makeHarness({ withDns: false, velocity: BOTH_SPIKES, asn: false });
+    const outcome = await harness.pipeline.verify(EMAIL);
+    const domainSpike = outcome.signals.find((finding) => finding.signal === 'DOMAIN_VELOCITY_SPIKE');
+    const mxIpSpike = outcome.signals.find((finding) => finding.signal === 'MX_IP_VELOCITY_SPIKE');
+    expect(domainSpike).toMatchObject({ status: 'applied', points: 30 });
+    expect(mxIpSpike).toMatchObject({ status: 'unavailable', points: 0 });
+    expect(outcome.riskScore).toBe(30);
+    expect(outcome.restriction).toBeNull();
+    harness.store.close();
+  });
+
+  it('a confirmed mxIpSpike counts normally when a primary MX IP exists (+30, and +60 with the domain spike)', async () => {
+    const harness = makeHarness({
+      inspection: riskyInspection({ asnDatabaseAvailable: false, asnNumber: null, asnOrg: null }),
+      asn: false,
+      velocity: BOTH_SPIKES,
+      probe: probeResult('rejected'),
+    });
+    const outcome = await harness.pipeline.verify(RISKY_EMAIL);
+    const domainSpike = outcome.signals.find((finding) => finding.signal === 'DOMAIN_VELOCITY_SPIKE');
+    const mxIpSpike = outcome.signals.find((finding) => finding.signal === 'MX_IP_VELOCITY_SPIKE');
+    expect(domainSpike).toMatchObject({ status: 'applied', points: 30 });
+    expect(mxIpSpike).toMatchObject({ status: 'applied', points: 30 });
+    /* no-MX 10 + SPF 5 + DMARC 5 + entropy 10 + both spikes 60 = 90. */
+    expect(outcome.riskScore).toBe(90);
+    expect(outcome.restriction?.scope).toBe('exact_email');
+    expect(outcome.restriction?.corroboration?.families).toEqual(['velocity']); // ONE family despite BOTH spikes
+    expect(outcome.restriction?.corroboration?.families).toHaveLength(1);
+    harness.store.close();
+  });
+
+  it('one velocity spike WITHOUT a risk-ASN classification caps at 60 — below the trigger, no investigation', async () => {
+    /* Phase-A non-velocity max without ASN: no-MX 10 + SPF 5 + DMARC 5 +
+     * entropy 10 = 30; one spike 30 → 60 < 70. Catch-all is phase-B-gated
+     * and therefore unreachable — the verification can never trigger. */
+    const harness = makeHarness({
+      inspection: riskyInspection({ asnDatabaseAvailable: false, asnNumber: null, asnOrg: null }),
+      asn: false,
+      velocity: DOMAIN_SPIKE,
+    });
+    const outcome = await harness.pipeline.verify(RISKY_EMAIL);
+    expect(outcome.preliminaryScore).toBe(60);
+    expect(outcome.riskScore).toBe(60);
+    expect(outcome.investigation).toEqual({ triggered: false, completed: false, unavailable: [] });
+    expect(harness.prober.calls).toHaveLength(0);
+    expect(outcome.restriction).toBeNull();
+    harness.store.close();
+  });
+
+  it('one velocity spike WITH compatible non-velocity evidence reaches exactly 70, triggers, and still completes the investigation', async () => {
+    /* no-MX 10 + SPF 5 + ASN 15 + entropy 10 + domain spike 30 = 70 — the
+     * boundary case. The trigger must NOT block phase-B evidence: the probe
+     * runs exactly once even though the threshold was already reached. */
+    const harness = makeHarness({
+      inspection: okInspection({
+        hasMx: false,
+        hasSpf: false,
+        hasDmarc: true,
+        usedARecordFallback: true,
+        primaryMxHost: DOMAIN,
+        primaryMxIp: '192.0.2.99',
+        primaryMxIps: ['192.0.2.99'],
+        mxRecords: [],
+        mxHosts: [],
+        asnDatabaseAvailable: true,
+        asnNumber: 64512,
+        asnOrg: 'Fake VPS LLC',
+      }),
+      asn: true,
+      velocity: DOMAIN_SPIKE,
+      probe: probeResult('rejected'),
+    });
+    const outcome = await harness.pipeline.verify(RISKY_EMAIL);
+    expect(outcome.preliminaryScore).toBe(70);
+    expect(outcome.investigation.triggered).toBe(true);
+    expect(outcome.investigation.completed).toBe(true);
+    expect(harness.prober.calls).toHaveLength(1); // evidence collected AFTER the trigger
+    expect(harness.velocity.calls).toHaveLength(1); // velocity was consulted BEFORE the trigger (phase A)
+    expect(outcome.riskScore).toBe(70); // rejected probe adds nothing
+    expect(outcome.blockReason).toBe('risk_threshold_reached');
+    /* velocity + risk_asn = two independent families → DOMAIN-WIDE. */
+    expect(outcome.restriction?.scope).toBe('domain');
+    expect(outcome.restriction?.corroboration?.families).toEqual(['risk_asn', 'velocity']);
+    harness.store.close();
+  });
+
+  it('velocity is consulted BEFORE the preliminary score — a future provider feeds the trigger without circularity', async () => {
+    /* Ordering proof: the provider call happens during phase A (before
+     * scoring), so a preliminary ≥70 that REQUIRES velocity is reachable —
+     * the trigger can never gate its own evidence. */
+    const harness = makeHarness({
+      inspection: riskyInspection(),
+      asn: true,
+      velocity: DOMAIN_SPIKE, // 35 + 10 entropy + 30 = 75 ≥ 70 ONLY because of velocity
+      probe: probeResult('catch_all'),
+      enterprise: false,
+    });
+    const outcome = await harness.pipeline.verify(RISKY_EMAIL);
+    expect(outcome.preliminaryScore).toBe(75);
+    expect(outcome.investigation.triggered).toBe(true);
+    expect(harness.velocity.calls).toHaveLength(1);
+    expect(harness.velocity.calls[0]).toEqual({ domain: DOMAIN, primaryMxIp: '192.0.2.99' });
+    expect(outcome.riskScore).toBe(95); // 75 + catch-all 20
+    harness.store.close();
+  });
+});

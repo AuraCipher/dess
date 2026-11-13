@@ -37,9 +37,10 @@
  * PERMANENT LISTS ARE NEVER MUTATED here: this pipeline creates temporary
  * restrictions only, never auto-bans, never allowlist/blocklist writes.
  * Velocity detection itself is NOT implemented (EX-16 open): absent
- * providers simply contribute `unavailable` (zero points). With the six
- * non-velocity positive signals capped at 65 < 70, restrictions cannot
- * trigger in normal operation until velocity evidence lands — this phase
+ * providers simply contribute `unavailable` (zero points). Phase-A
+ * (pre-trigger) non-velocity evidence caps at 45 < 70 (the +20 catch-all
+ * is phase-B-gated behind the trigger), so restrictions cannot trigger
+ * in normal operation until velocity evidence lands — this phase
  * is the scoring/investigation/restriction ENGINE, not yet an
  * end-to-end operational blocker.
  */
@@ -670,13 +671,27 @@ export class VerificationPipeline {
     }
   }
 
-  /** Velocity evidence via the injected provider; absent/failed/malformed ⇒ both spikes 'unavailable'. */
+  /**
+   * Velocity evidence via the injected provider; absent/failed/malformed ⇒
+   * both spikes 'unavailable'. Grounding invariant (§8.11 audit,
+   * 2026-11-13): an MX-IP velocity spike cannot be CONFIRMED for a mail
+   * host whose IP the DNS stage never produced — a provider answering
+   * 'confirmed' without an IP would be fabricating evidence about a
+   * nonexistent address, so the answer is clamped to 'unavailable' (zero
+   * points, never suspicion). Domain velocity remains measurable (keyed
+   * on the domain, independent of DNS); no EX-16 algorithms live here.
+   */
   private async loadVelocityEvidence(domain: string, primaryMxIp: string | null): Promise<VelocityRiskEvidence> {
     if (this.velocityProvider === null) {
       return { domainSpike: 'unavailable', mxIpSpike: 'unavailable' };
     }
     try {
-      return normalizeVelocityEvidence(await this.velocityProvider.getVelocityEvidence(domain, primaryMxIp));
+      const evidence = normalizeVelocityEvidence(await this.velocityProvider.getVelocityEvidence(domain, primaryMxIp));
+      if (primaryMxIp === null && evidence.mxIpSpike === 'confirmed') {
+        this.diagnostics('mxIp velocity spike confirmed without a primary MX IP — clamped to unavailable');
+        return { ...evidence, mxIpSpike: 'unavailable' };
+      }
+      return evidence;
     } catch (error) {
       this.diagnostics(`velocity provider failed: ${diagnosticMessage(error)}`);
       return { domainSpike: 'unavailable', mxIpSpike: 'unavailable' };

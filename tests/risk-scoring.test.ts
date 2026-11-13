@@ -455,3 +455,65 @@ describe('evidence digest', () => {
     expect(computeEvidenceDigest(clearedEvidence())).not.toBe(digest);
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* I. Velocity reachability (audit regressions, 2026-11-13)            */
+/* ------------------------------------------------------------------ */
+
+describe('velocity reachability at the approved weights (audit 2026-11-13)', () => {
+  /** Compatible non-velocity evidence worth 40: no-MX 10 + SPF 5 + ASN 15 + entropy 10. */
+  function base40(velocity: Partial<RiskEvidence['velocity']>): RiskEvidence {
+    return clearedEvidence({
+      dns: { hasMx: false, hasSpf: false, usedARecordFallback: true }, // hasDmarc stays true (present)
+      asn: { riskAssociated: true },
+      lexical: { highEntropyLocal: true, keyboardWalk: false, sequentialDigits: false },
+      velocity: { domainSpike: 'not_confirmed', mxIpSpike: 'not_confirmed', ...velocity },
+    });
+  }
+
+  it('ONE domain-velocity spike plus compatible non-velocity evidence reaches exactly the 70 threshold', () => {
+    const result = scoreRiskEvidence(base40({ domainSpike: 'confirmed' }));
+    expect(result.rawScore).toBe(70);
+    expect(result.score).toBe(70);
+    expect(result.appliedSignals).toEqual([
+      'NO_MX_FALLBACK_A',
+      'MISSING_SPF',
+      'VPS_HOSTING_ASN',
+      'HIGH_ENTROPY_LOCAL',
+      'DOMAIN_VELOCITY_SPIKE',
+    ]);
+  });
+
+  it('the MX-IP spike is INDEPENDENTLY capable of the same exact-70 combination', () => {
+    const result = scoreRiskEvidence(base40({ mxIpSpike: 'confirmed' }));
+    expect(result.rawScore).toBe(70);
+    expect(result.score).toBe(70);
+    expect(findingOf(result, 'MX_IP_VELOCITY_SPIKE')).toMatchObject({ status: 'applied', points: 30 });
+    expect(result.appliedSignals).not.toContain('DOMAIN_VELOCITY_SPIKE');
+  });
+
+  it('both spikes on the same evidence add +60 (40 → 100) as two independent scoring signals', () => {
+    const result = scoreRiskEvidence(base40({ domainSpike: 'confirmed', mxIpSpike: 'confirmed' }));
+    expect(result.rawScore).toBe(100); // exactly at the clamp ceiling — no clamping needed here
+    expect(result.score).toBe(100);
+    expect(result.appliedSignals).toContain('DOMAIN_VELOCITY_SPIKE');
+    expect(result.appliedSignals).toContain('MX_IP_VELOCITY_SPIKE');
+  });
+
+  it('both spikes still count as ONE corroboration family on that same evidence', () => {
+    const result = evaluateDomainWideCorroboration(base40({ domainSpike: 'confirmed', mxIpSpike: 'confirmed' }));
+    expect(result.families).toEqual(['risk_asn', 'velocity']);
+    expect(result.families).toHaveLength(2); // velocity collapsed to ONE; risk_asn is the second
+    expect(result.qualifies).toBe(true);
+  });
+
+  it('unknown velocity on that same evidence keeps the score at 40 — below the threshold', () => {
+    const result = scoreRiskEvidence(
+      base40({ domainSpike: 'unavailable', mxIpSpike: 'unavailable' }),
+    );
+    expect(result.rawScore).toBe(40);
+    expect(result.score).toBe(40);
+    expect(result.unavailableSignals).toContain('DOMAIN_VELOCITY_SPIKE');
+    expect(result.unavailableSignals).toContain('MX_IP_VELOCITY_SPIKE');
+  });
+});
