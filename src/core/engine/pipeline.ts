@@ -43,6 +43,22 @@
  * in normal operation until velocity evidence lands — this phase
  * is the scoring/investigation/restriction ENGINE, not yet an
  * end-to-end operational blocker.
+ *
+ * Phase 5F-B adds the confidence layer on top (§8.12): every verification
+ * reports a machine-readable OUTCOME — VERIFIED / UNCERTAIN / SUSPICIOUS /
+ * CONFIRMED_DISPOSABLE — distinct from the numeric score. UNCERTAIN results
+ * are structured and retryable: they never create a restriction, never get
+ * cached as verdicts and never convert unfamiliarity into suspicion; the
+ * mail-path grounding rule (whole DNS stage unavailable, or degraded with
+ * unknown MX and no A-fallback anchor) is what forces uncertainty.
+ * Temporary-restriction DURATIONS are derived from the FINAL score in the
+ * store (70–79 ⇒ 7d, 80–89 ⇒ 14d, 90–99 ⇒ 30d, 100 ⇒ 90d; below 70 none).
+ * CONFIRMED_DISPOSABLE is reachable ONLY through an injected
+ * disposableRegistry returning a verified, attributable source
+ * classification — nothing configures one in this phase, so the category
+ * stays unavailable in practice, never derives from score 100, and never
+ * blocks, restricts or mutates permanent lists by itself (OD-02/OD-03
+ * dependencies documented in DESS_DECISIONS.md §8.12).
  */
 
 import { isIP } from 'node:net';
@@ -69,6 +85,7 @@ import {
   type RiskSignalFinding,
   type ScoredRiskSignalCode,
   type VelocityRiskEvidence,
+  type VerificationOutcomeCategory,
 } from './risk-scoring';
 
 /* ------------------------------------------------------------------ */
@@ -108,9 +125,44 @@ export interface EnterpriseMxRegistry {
  * Velocity-evidence seam (EX-16 open). Implementations must supply ONLY
  * explicitly confirmed determinations — the pipeline never fabricates
  * velocity evidence. Absent provider ⇒ both spikes 'unavailable' (0 points).
+ *
+ * Intended future source (§8.12): DOMAIN signup velocity from DESS's OWN
+ * verification/submission history, MX-IP signup velocity from DESS's OWN
+ * observations of resolved mail-server IPs — internal behavioural signals,
+ * not third-party intelligence. Windows, thresholds, spike algorithms,
+ * counters and retention remain EX-16 decisions; this interface is kept
+ * suitable for that future real implementation.
  */
 export interface VelocityEvidenceProvider {
   getVelocityEvidence(domain: string, primaryMxIp: string | null): Promise<VelocityRiskEvidence>;
+}
+
+/**
+ * A single verified, attributable classification from a disposable-provider
+ * source (Phase 5F-B §8.12 — architecture preparation ONLY). Nothing in DESS
+ * configures such a source yet; the seam exists so a future approved,
+ * source-backed policy can enable CONFIRMED_DISPOSABLE without engine
+ * changes. A 'disposable' answer labels the outcome ONLY — it never blocks,
+ * never creates a restriction and never mutates the permanent lists; score
+ * 100 is never treated as proof.
+ */
+export interface DisposableSourceClassification {
+  /** Stable identifier of the qualifying source (provenance). */
+  sourceId: string;
+  classification: 'disposable' | 'not_disposable';
+  /**
+   * Unix ms observation timestamp. Freshness is NOT enforced in Phase 5F-B
+   * (no approved policy); the value is validated and surfaced for that
+   * future rule.
+   */
+  observedAt: number;
+}
+
+export interface DisposableClassificationRegistry {
+  /** The source's classification for a root domain, or null when it has none. */
+  getDisposableClassification(
+    domain: string,
+  ): DisposableSourceClassification | null | Promise<DisposableSourceClassification | null>;
 }
 
 export interface VerificationPipelineOptions {
@@ -122,6 +174,13 @@ export interface VerificationPipelineOptions {
   asnRegistry?: AsnClassificationRegistry;
   enterpriseRegistry?: EnterpriseMxRegistry;
   velocityProvider?: VelocityEvidenceProvider;
+  /**
+   * Disposable-provider classification seam (§8.12 — architecture only):
+   * omit ⇒ CONFIRMED_DISPOSABLE stays unavailable (no source exists, none
+   * is invented). Malformed answers are ignored; a 'disposable' answer only
+   * labels the verification outcome.
+   */
+  disposableRegistry?: DisposableClassificationRegistry;
   /** Deterministic clock override (tests); default Date.now(). */
   now?: () => number;
   /** One-time diagnostics hook. Default: silent. */
@@ -140,12 +199,13 @@ export type VerificationBlockReason =
   | 'allowed_domain'
   | 'temporary_restriction'
   | 'risk_threshold_reached'
+  | 'uncertain'
   | 'cleared';
 
 export type RestrictionScope = 'exact_email' | 'domain';
 
 export interface RestrictionOutcome {
-  /** true = a NEW seven-day restriction was persisted this verification. */
+  /** true = a NEW restriction was persisted this verification (duration derived from the FINAL score, §8.12). */
   created: boolean;
   /** The scope that was decided; null when no restriction decision ran. */
   scope: RestrictionScope | null;
@@ -153,6 +213,8 @@ export interface RestrictionOutcome {
   subjectHash: string | null;
   /** Expiry (Unix ms) of the persisted restriction; null when not persisted. */
   expiresAt: number | null;
+  /** Exact duration (ms) of the persisted restriction; null when not persisted. */
+  durationMs: number | null;
   /** false when persistence FAILED — the block is still reported honestly. */
   persisted: boolean;
   /** Corroboration analysis (null when the final score stayed below the threshold). */
@@ -193,6 +255,17 @@ export interface VerificationOutcome {
   riskScore: number;
   threshold: number;
   blockReason: VerificationBlockReason;
+  /**
+   * Machine-readable verdict category (Phase 5F-B §8.12): VERIFIED /
+   * UNCERTAIN / SUSPICIOUS / CONFIRMED_DISPOSABLE. null when no risk
+   * assessment ran (invalid input, allowlist, permanent blocks, and the
+   * active-restriction hot path) — blockReason already explains those.
+   */
+  outcome: VerificationOutcomeCategory | null;
+  /** Structured reason codes explaining the outcome (empty when outcome is null). */
+  outcomeReasons: string[];
+  /** true ONLY for UNCERTAIN: the assessment may be retried later — never a restriction, never cached as a verdict. */
+  retryable: boolean;
   /** All evaluated signals from the FINAL scoring. */
   signals: RiskSignalFinding[];
   /** Every zero-point finding of the final scoring (not triggered / unavailable / zero-weight). */
@@ -261,6 +334,7 @@ export class VerificationPipeline {
   private readonly asnRegistry: AsnClassificationRegistry | null;
   private readonly enterpriseRegistry: EnterpriseMxRegistry | null;
   private readonly velocityProvider: VelocityEvidenceProvider | null;
+  private readonly disposableRegistry: DisposableClassificationRegistry | null;
   private readonly now: () => number;
   private readonly diagnostics: (message: string) => void;
 
@@ -282,6 +356,7 @@ export class VerificationPipeline {
       ['asnRegistry', options.asnRegistry],
       ['enterpriseRegistry', options.enterpriseRegistry],
       ['velocityProvider', options.velocityProvider],
+      ['disposableRegistry', options.disposableRegistry],
     ] as const) {
       if (seam !== undefined && (seam === null || typeof seam !== 'object')) {
         throw new TypeError(`${LOG_TAG} ${name} must be an object when provided`);
@@ -299,6 +374,7 @@ export class VerificationPipeline {
     this.asnRegistry = options.asnRegistry ?? null;
     this.enterpriseRegistry = options.enterpriseRegistry ?? null;
     this.velocityProvider = options.velocityProvider ?? null;
+    this.disposableRegistry = options.disposableRegistry ?? null;
     this.now = options.now ?? Date.now;
     this.diagnostics = options.diagnostics ?? (() => undefined);
   }
@@ -330,6 +406,9 @@ export class VerificationPipeline {
         preliminaryScore: 0,
         riskScore: 0,
         blockReason: 'invalid_input',
+        outcome: null,
+        outcomeReasons: [],
+        retryable: false,
         signals: [],
         zeroPointFindings: [],
         investigation: { triggered: false, completed: false, unavailable: [] },
@@ -359,6 +438,9 @@ export class VerificationPipeline {
         preliminaryScore: 0,
         riskScore: 0,
         blockReason: 'allowed_domain',
+        outcome: 'VERIFIED',
+        outcomeReasons: ['operator_allowlist'],
+        retryable: false,
         signals: [],
         zeroPointFindings: [],
         investigation: { triggered: false, completed: false, unavailable: [] },
@@ -379,6 +461,9 @@ export class VerificationPipeline {
         preliminaryScore: 0,
         riskScore: 0,
         blockReason: 'blocked_domain',
+        outcome: null,
+        outcomeReasons: [],
+        retryable: false,
         signals: [],
         zeroPointFindings: [],
         investigation: { triggered: false, completed: false, unavailable: [] },
@@ -405,6 +490,9 @@ export class VerificationPipeline {
         preliminaryScore: 0,
         riskScore: 0,
         blockReason: 'temporary_restriction',
+        outcome: 'SUSPICIOUS',
+        outcomeReasons: ['active_temporary_restriction'],
+        retryable: false,
         signals: [],
         zeroPointFindings: [],
         investigation: { triggered: false, completed: false, unavailable: [] },
@@ -430,6 +518,9 @@ export class VerificationPipeline {
         preliminaryScore: 0,
         riskScore: 0,
         blockReason: 'blocked_mx_host',
+        outcome: null,
+        outcomeReasons: [],
+        retryable: false,
         signals: [],
         zeroPointFindings: [],
         investigation: { triggered: false, completed: false, unavailable: [] },
@@ -448,6 +539,9 @@ export class VerificationPipeline {
         preliminaryScore: 0,
         riskScore: 0,
         blockReason: 'blocked_mx_ip',
+        outcome: null,
+        outcomeReasons: [],
+        retryable: false,
         signals: [],
         zeroPointFindings: [],
         investigation: { triggered: false, completed: false, unavailable: [] },
@@ -465,6 +559,11 @@ export class VerificationPipeline {
       normalized.localPart !== null ? analyzeLocalPartHeuristics(normalized.localPart) : null;
     const asnDetermination = this.classifyAsn(inspection.record);
     const velocityEvidence = await this.loadVelocityEvidence(rootDomain, infrastructureSnapshot.primaryMxIp);
+    /* Disposable-source classification: consulted EXACTLY ONCE like every
+     * other evidence source; absent ⇒ no classification, never suspicion
+     * (§8.12 — CONFIRMED_DISPOSABLE is unavailable without a qualifying
+     * source, and score 100 is never treated as proof). */
+    const disposableClassification = await this.loadDisposableClassification(rootDomain);
 
     const preliminaryEvidence: RiskEvidence = {
       dns: dnsEvidence,
@@ -523,18 +622,26 @@ export class VerificationPipeline {
     if (finalScore.score >= finalScore.threshold) {
       blockReason = 'risk_threshold_reached';
       restriction = this.decideRestriction(finalScore, finalEvidence, rootDomain, normalizedEmail, nowMs());
+    } else if (this.mailPathUnresolved(dnsEvidence, infrastructureSnapshot)) {
+      /* Phase 5F-B: the decision could not be grounded — report UNCERTAIN
+       * (never a restriction, never negative evidence; retryable). */
+      blockReason = 'uncertain';
     } else {
       blockReason = 'cleared';
     }
 
     /* ---- Intelligence metadata + audit ------------------------------ */
     this.updateIntelligenceMetadata(rootDomain, finalScore, nowMs());
+    const classification = this.classifyOutcome(finalScore, dnsEvidence, infrastructureSnapshot, disposableClassification);
     const outcome = this.outcome({
       isValid: blockReason === 'cleared',
       normalized: subject,
       preliminaryScore: preliminary.score,
       riskScore: finalScore.score,
       blockReason,
+      outcome: classification.category,
+      outcomeReasons: classification.reasons,
+      retryable: classification.retryable,
       signals: finalScore.findings,
       zeroPointFindings: finalScore.findings.filter((finding) => finding.points === 0),
       investigation,
@@ -699,6 +806,107 @@ export class VerificationPipeline {
   }
 
   /**
+   * Disposable-provider classification via the injected registry (Phase 5F-B
+   * §8.12 — architecture preparation ONLY). No registry is configured in
+   * Phase 5F-B and none is invented, so CONFIRMED_DISPOSABLE stays
+   * unavailable in practice. A malformed answer (wrong shape, missing
+   * provenance, unknown classification label, invalid observedAt) or a
+   * failing source is IGNORED — it becomes no classification, never
+   * suspicion, never a block. Freshness is not enforced yet (no approved
+   * policy; OD-02/OD-03): observedAt is validated and carried for that
+   * future rule.
+   */
+  private async loadDisposableClassification(domain: string): Promise<DisposableSourceClassification | null> {
+    if (this.disposableRegistry === null) return null;
+    try {
+      const answer = await this.disposableRegistry.getDisposableClassification(domain);
+      if (answer === null) return null;
+      if (typeof answer !== 'object' || Array.isArray(answer)) {
+        this.diagnostics('disposable registry returned a malformed classification (ignored)');
+        return null;
+      }
+      const { sourceId, classification, observedAt } = answer as unknown as Record<string, unknown>;
+      if (typeof sourceId !== 'string' || sourceId.trim().length === 0) {
+        this.diagnostics('disposable registry classification is missing a sourceId (ignored)');
+        return null;
+      }
+      if (classification !== 'disposable' && classification !== 'not_disposable') {
+        this.diagnostics('disposable registry classification label is unknown (ignored)');
+        return null;
+      }
+      if (typeof observedAt !== 'number' || !Number.isFinite(observedAt) || observedAt < 0) {
+        this.diagnostics('disposable registry classification is missing a valid observedAt (ignored)');
+        return null;
+      }
+      return { sourceId, classification, observedAt };
+    } catch (error) {
+      this.diagnostics(`disposable registry failed: ${diagnosticMessage(error)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Phase 5F-B outcome classification (§8.12). Precedence on the assessed
+   * path: CONFIRMED_DISPOSABLE (ONLY via the verified source seam) >
+   * SUSPICIOUS (final score ≥ threshold — safe because unavailable evidence
+   * contributes zero points, so a threshold decision always rests on
+   * sufficient POSITIVE evidence) > UNCERTAIN (the DNS stage failed to
+   * ground the mail path) > VERIFIED. A risk score is never proof of
+   * disposability; unfamiliarity is never suspicion; DESS's first-seen
+   * timestamp is never read as domain age.
+   */
+  private classifyOutcome(
+    finalScore: RiskScoreResult,
+    dnsEvidence: DnsRiskEvidence,
+    infrastructure: VerificationInfrastructure,
+    disposableClassification: DisposableSourceClassification | null,
+  ): { category: VerificationOutcomeCategory; reasons: string[]; retryable: boolean } {
+    if (disposableClassification !== null && disposableClassification.classification === 'disposable') {
+      return {
+        category: 'CONFIRMED_DISPOSABLE',
+        reasons: ['CONFIRMED_DISPOSABLE_SOURCE', `SOURCE_ID:${disposableClassification.sourceId}`],
+        retryable: false,
+      };
+    }
+    if (finalScore.score >= finalScore.threshold) {
+      return {
+        category: 'SUSPICIOUS',
+        reasons: ['RISK_THRESHOLD_REACHED', ...finalScore.appliedSignals],
+        retryable: false,
+      };
+    }
+    if (this.mailPathUnresolved(dnsEvidence, infrastructure)) {
+      return {
+        category: 'UNCERTAIN',
+        reasons: [
+          dnsEvidence.dnsStatus === 'unavailable'
+            ? 'DNS_STAGE_UNAVAILABLE'
+            : 'DNS_DEGRADED_MAIL_PATH_UNRESOLVED',
+          ...finalScore.findings
+            .filter((finding) => finding.status === 'unavailable')
+            .map((finding) => finding.signal as string),
+        ],
+        retryable: true,
+      };
+    }
+    return { category: 'VERIFIED', reasons: ['RISK_BELOW_THRESHOLD'], retryable: false };
+  }
+
+  /**
+   * The mail-path grounding rule (§8.12): the DNS stage failed to establish
+   * how mail for this domain is routed — the whole stage is unavailable, or
+   * it is degraded with UNKNOWN MX presence and no A-record fallback anchor
+   * for the mail host (RFC 5321 fallback DOES establish the mail path).
+   * Every OTHER unavailability (velocity, probe, ASN, enterprise) stays
+   * zero-point evidence — those never manufacture uncertainty by themselves
+   * (§8.10 safeguards).
+   */
+  private mailPathUnresolved(dnsEvidence: DnsRiskEvidence, infrastructure: VerificationInfrastructure): boolean {
+    if (dnsEvidence.dnsStatus === 'unavailable') return true;
+    return dnsEvidence.dnsStatus === 'degraded' && dnsEvidence.hasMx === null && infrastructure.primaryMxHost === null;
+  }
+
+  /**
    * Restriction decision for a final score of 70+. Conservative default:
    * EXACT-EMAIL. Domain-wide requires ≥2 genuinely independent
    * high-confidence families (§8.11); insufficient provenance fails
@@ -732,6 +940,7 @@ export class VerificationPipeline {
         scope,
         subjectHash: created.restriction.subjectHash,
         expiresAt: created.restriction.expiresAt,
+        durationMs: created.restriction.durationMs,
         persisted: true,
         corroboration,
         record: created.restriction,
@@ -744,6 +953,7 @@ export class VerificationPipeline {
         scope,
         subjectHash: null,
         expiresAt: null,
+        durationMs: null,
         persisted: false,
         corroboration,
         record: null,
@@ -793,6 +1003,10 @@ export class VerificationPipeline {
     preliminaryScore: number;
     riskScore: number;
     blockReason: VerificationBlockReason;
+    /** Phase 5F-B verdict category (null when no risk assessment ran). */
+    outcome: VerificationOutcomeCategory | null;
+    outcomeReasons: string[];
+    retryable: boolean;
     signals: RiskSignalFinding[];
     zeroPointFindings: RiskSignalFinding[];
     investigation: InvestigationOutcome;
@@ -809,6 +1023,9 @@ export class VerificationPipeline {
       riskScore: parts.riskScore,
       threshold: DEFAULT_BLOCK_THRESHOLD,
       blockReason: parts.blockReason,
+      outcome: parts.outcome,
+      outcomeReasons: parts.outcomeReasons,
+      retryable: parts.retryable,
       signals: parts.signals,
       zeroPointFindings: parts.zeroPointFindings,
       investigation: parts.investigation,

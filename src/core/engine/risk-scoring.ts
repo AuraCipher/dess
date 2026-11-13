@@ -69,9 +69,11 @@ export const SCORE_MAX = 100;
 
 /**
  * Policy stamp persisted with scores and restrictions, so stored decisions
- * remain interpretable if the policy ever evolves.
+ * remain interpretable if the policy ever evolves. Phase 5F-B (§8.12)
+ * bumps the version for the dynamic duration table and the outcome
+ * vocabulary; the OD-12 weights and the 70-point threshold are UNCHANGED.
  */
-export const POLICY_VERSION = 'dess-risk-policy-1';
+export const POLICY_VERSION = 'dess-risk-policy-2';
 
 /* ------------------------------------------------------------------ */
 /* Signal codes & evidence types                                       */
@@ -469,4 +471,68 @@ function canonicalize(value: unknown): unknown {
  */
 export function computeEvidenceDigest(evidence: RiskEvidence): string {
   return createHash('sha256').update(JSON.stringify(canonicalize(evidence)), 'utf8').digest('hex');
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 5F-B: outcome vocabulary & dynamic restriction durations       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Machine-readable verification verdict categories (DESS_DECISIONS.md
+ * §8.12). The categories describe CONFIDENCE, not just risk: a high score
+ * is never proof that a provider is disposable, an unfamiliar domain is
+ * never treated as a new one, and DESS's first-seen timestamp is never read
+ * as domain registration age. The category is persisted on
+ * temporary_restrictions.outcome for every score-based restriction
+ * (CHECK-constrained in schema.sql).
+ */
+export const VERIFICATION_OUTCOME_CATEGORIES = [
+  'VERIFIED',
+  'UNCERTAIN',
+  'SUSPICIOUS',
+  'CONFIRMED_DISPOSABLE',
+] as const;
+
+export type VerificationOutcomeCategory = (typeof VERIFICATION_OUTCOME_CATEGORIES)[number];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Approved Phase 5F-B restriction-duration tiers, keyed on the FINAL score
+ * (never the preliminary score — §8.12). The 70–79 tier is EXACTLY the
+ * historical 168-hour duration (TEMPORARY_RESTRICTION_DURATION_MS), so
+ * existing 7-day records stay arithmetically accurate and legacy rows can
+ * be backfilled faithfully. Below 70 there is NO score-based restriction.
+ * All values are exact milliseconds; expiry is always created_at +
+ * durationMs.
+ */
+export const RESTRICTION_DURATION_TIERS = [
+  { minScore: 70, maxScore: 79, durationMs: 7 * DAY_MS }, // 604800000 (168 h)
+  { minScore: 80, maxScore: 89, durationMs: 14 * DAY_MS }, // 1209600000
+  { minScore: 90, maxScore: 99, durationMs: 30 * DAY_MS }, // 2592000000
+  { minScore: 100, maxScore: 100, durationMs: 90 * DAY_MS }, // 7776000000
+] as const;
+
+/**
+ * Selects the temporary-restriction duration for a FINAL score. Deliberately
+ * strict: non-integers and scores outside [70, 100] throw — a score-based
+ * restriction cannot exist below the approved threshold, and callers must
+ * never guess a duration for one. (Boundaries 70/79/80/89/90/99/100 are
+ * unit-tested; pipeline-reachable final scores are multiples of 5, so the
+ * odd boundary values are covered here rather than end-to-end.)
+ */
+export function restrictionDurationForScore(score: number): number {
+  if (typeof score !== 'number' || !Number.isInteger(score)) {
+    throw new TypeError(`restrictionDurationForScore: score must be an integer (got ${String(score)})`);
+  }
+  if (score < 70 || score > 100) {
+    throw new RangeError(
+      `restrictionDurationForScore: score-based temporary restrictions require a final score of at least 70 (approved policy floor; got ${score})`,
+    );
+  }
+  for (const tier of RESTRICTION_DURATION_TIERS) {
+    if (score >= tier.minScore && score <= tier.maxScore) return tier.durationMs;
+  }
+  /* Unreachable: the tiers partition [70, 100]. */
+  throw new RangeError(`restrictionDurationForScore: no duration tier matches score ${score}`);
 }

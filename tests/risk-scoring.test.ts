@@ -20,6 +20,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  RESTRICTION_DURATION_TIERS,
+  VERIFICATION_OUTCOME_CATEGORIES,
+  restrictionDurationForScore,
   DEFAULT_BLOCK_THRESHOLD,
   POLICY_VERSION,
   RISK_WEIGHTS,
@@ -104,7 +107,9 @@ describe('approved OD-12 weight table (§8.10)', () => {
     expect(DEFAULT_BLOCK_THRESHOLD).toBe(70);
     expect(SCORE_MIN).toBe(0);
     expect(SCORE_MAX).toBe(100);
-    expect(POLICY_VERSION).toBe('dess-risk-policy-1');
+    /* Phase 5F-B bumped the policy stamp for the dynamic duration table and
+     * the outcome vocabulary; the OD-12 weights themselves are UNCHANGED. */
+    expect(POLICY_VERSION).toBe('dess-risk-policy-2');
   });
 
   it('scores fully cleared, fully available evidence as zero', () => {
@@ -515,5 +520,47 @@ describe('velocity reachability at the approved weights (audit 2026-11-13)', () 
     expect(result.score).toBe(40);
     expect(result.unavailableSignals).toContain('DOMAIN_VELOCITY_SPIKE');
     expect(result.unavailableSignals).toContain('MX_IP_VELOCITY_SPIKE');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* J. Phase 5F-B dynamic restriction durations (§8.12)                  */
+/* ------------------------------------------------------------------ */
+
+describe('dynamic restriction durations from the FINAL score (Phase 5F-B)', () => {
+  it('maps every approved tier boundary to its exact millisecond duration', () => {
+    /* Pipeline-reachable finals are multiples of 5, so the odd boundaries
+     * (79/89/99) are covered here rather than end-to-end. */
+    expect(restrictionDurationForScore(70)).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(restrictionDurationForScore(79)).toBe(7 * 24 * 60 * 60 * 1000);
+    expect(restrictionDurationForScore(80)).toBe(14 * 24 * 60 * 60 * 1000);
+    expect(restrictionDurationForScore(89)).toBe(14 * 24 * 60 * 60 * 1000);
+    expect(restrictionDurationForScore(90)).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(restrictionDurationForScore(99)).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(restrictionDurationForScore(100)).toBe(90 * 24 * 60 * 60 * 1000);
+  });
+
+  it('exposes the exact approved tier table (70–79/80–89/90–99/100)', () => {
+    expect([...RESTRICTION_DURATION_TIERS]).toEqual([
+      { minScore: 70, maxScore: 79, durationMs: 604800000 },
+      { minScore: 80, maxScore: 89, durationMs: 1209600000 },
+      { minScore: 90, maxScore: 99, durationMs: 2592000000 },
+      { minScore: 100, maxScore: 100, durationMs: 7776000000 },
+    ]);
+  });
+
+  it('rejects scores below the approved 70-point floor — no score-based restriction exists there', () => {
+    expect(() => restrictionDurationForScore(69)).toThrow(/at least 70/);
+    expect(() => restrictionDurationForScore(0)).toThrow(RangeError);
+  });
+
+  it('rejects out-of-range and non-integer scores instead of guessing a duration', () => {
+    expect(() => restrictionDurationForScore(101)).toThrow(RangeError);
+    expect(() => restrictionDurationForScore(75.5)).toThrow(TypeError);
+    expect(() => restrictionDurationForScore('75' as unknown as number)).toThrow(TypeError);
+  });
+
+  it('keeps the outcome vocabulary exact (four machine-readable categories)', () => {
+    expect([...VERIFICATION_OUTCOME_CATEGORIES]).toEqual(['VERIFIED', 'UNCERTAIN', 'SUSPICIOUS', 'CONFIRMED_DISPOSABLE']);
   });
 });

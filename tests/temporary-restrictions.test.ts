@@ -1,8 +1,15 @@
 /**
- * [DESS] temporary-restrictions test suite (Phase 5F-A storage).
+ * [DESS] temporary-restrictions test suite (Phase 5F-A storage, extended for
+ * Phase 5F-B dynamic durations and outcome classification).
  *
- * Coverage (phase directive §10 — Expiry and persistence):
- *   - schema shape, fixed 168-hour duration, idempotent DDL;
+ * Coverage (phase directives §10 — Expiry and persistence):
+ *   - schema shape, the 168-hour 70–79 tier duration, idempotent DDL;
+ *   - Phase 5F-B dynamic durations (14/30/90-day tiers) derived from the
+ *     FINAL score, the 70-point restriction floor, and the SUSPICIOUS
+ *     outcome category on every score-based restriction;
+ *   - the idempotent runtime migration for pre-5F-B databases (legacy rows
+ *     keep their exact 168-hour duration and are marked SUSPICIOUS);
+ *   - dynamic durations survive close/reopen;
  *   - exact-email vs domain scope semantics (hash-only subject identity,
  *     no cleartext email at rest, subject labels);
  *   - duplicate-active prevention as a DATABASE invariant (partial unique
@@ -10,7 +17,8 @@
  *   - activity judged by expiresAt against the clock — expired rows are
  *     inactive even while active=1, expired cache entries never enforce;
  *   - lazy subject sweep inside the creation transaction (fresh
- *     reassessment can create a new 7-day restriction after expiry);
+ *     reassessment can create a new restriction with a fresh duration
+ *     after expiry);
  *   - explicit expireDueRestrictions() maintenance + cache eviction;
  *   - cross-instance visibility and refreshCaches() re-sync;
  *   - failed transactions never mutate the RAM cache or the database;
@@ -23,7 +31,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import type Database from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import {
   TEMPORARY_RESTRICTION_DURATION_MS,
   LocalStore,
@@ -31,11 +39,13 @@ import {
   type LocalStoreOptions,
   type TemporaryRestrictionRecord,
 } from '../src/core/db/local-store';
+import { RESTRICTION_DURATION_TIERS } from '../src/core/engine/risk-scoring';
 import { cleanupTempDir, inspectDatabase, makeTempDir } from './helpers';
 
 /** Fixed base time (Unix ms) — all timestamps derive from this. */
 const T0 = 1_700_000_000_000;
 const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
 const EMAIL = 'burner.user@example.com';
 const DOMAIN = 'example.com';
 const sha256 = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
@@ -63,7 +73,11 @@ function baseInput(overrides: Partial<CreateTemporaryRestrictionInput> = {}): Cr
     subjectType: 'exact_email',
     subject: EMAIL,
     reasonCodes: ['DOMAIN_VELOCITY_SPIKE', 'EXACT_EMAIL_DEFAULT'],
-    riskScore: 95,
+    /* 75 = the 70–79 FINAL-score tier ⇒ the 7-day (168 h) duration, so the
+     * historical TEMPORARY_RESTRICTION_DURATION_MS arithmetic below stays
+     * exact. Phase 5F-B: durations for other scores are asserted in the
+     * dynamic-duration suite. */
+    riskScore: 75,
     riskThreshold: 70,
     policyVersion: 'dess-risk-policy-1',
     evidenceDigest: sha256('evidence'),
@@ -81,13 +95,50 @@ function rows(db: Database.Database, sql: string, ...params: unknown[]): Array<R
 /* ------------------------------------------------------------------ */
 
 describe('temporary restriction creation', () => {
-  it('uses the FIXED approved duration of exactly 168 hours', () => {
+  it('keeps the 70–79 tier duration of exactly 168 hours and derives durations from the FINAL score', () => {
+    /* The historical constant is now the 70–79 tier of the Phase 5F-B table
+     * (§8.12) — the two definitions must never drift apart. */
     expect(TEMPORARY_RESTRICTION_DURATION_MS).toBe(168 * HOUR_MS);
+    expect(TEMPORARY_RESTRICTION_DURATION_MS).toBe(RESTRICTION_DURATION_TIERS[0].durationMs);
     const store = makeStore();
-    const { created, restriction } = store.createTemporaryRestriction(baseInput());
+    const { created, restriction } = store.createTemporaryRestriction(baseInput()); // score 75 → 7 days
     expect(created).toBe(true);
+    expect(restriction.durationMs).toBe(TEMPORARY_RESTRICTION_DURATION_MS);
     expect(restriction.expiresAt - restriction.createdAt).toBe(TEMPORARY_RESTRICTION_DURATION_MS);
     store.close();
+  });
+
+  it('selects the duration from the FINAL risk score (14/30/90-day tiers), never from the caller', () => {
+    const store = makeStore();
+    const tier80 = store.createTemporaryRestriction(baseInput({ subject: 'a@example.com', riskScore: 80 }));
+    const tier90 = store.createTemporaryRestriction(baseInput({ subject: 'b@example.com', riskScore: 90 }));
+    const tier100 = store.createTemporaryRestriction(baseInput({ subject: 'c@example.com', riskScore: 100 }));
+    expect(tier80.restriction.durationMs).toBe(14 * DAY_MS);
+    expect(tier90.restriction.durationMs).toBe(30 * DAY_MS);
+    expect(tier100.restriction.durationMs).toBe(90 * DAY_MS);
+    expect(tier80.restriction.expiresAt - tier80.restriction.createdAt).toBe(14 * DAY_MS);
+    expect(tier90.restriction.expiresAt - tier90.restriction.createdAt).toBe(30 * DAY_MS);
+    expect(tier100.restriction.expiresAt - tier100.restriction.createdAt).toBe(90 * DAY_MS);
+    store.close();
+  });
+
+  it('records the SUSPICIOUS outcome category on every score-based restriction', () => {
+    const store = makeStore();
+    const { restriction } = store.createTemporaryRestriction(baseInput({ riskScore: 100 }));
+    expect(restriction.outcome).toBe('SUSPICIOUS');
+    store.close();
+    const raw = inspectDatabase(dbPath());
+    expect(rows(raw, 'SELECT outcome FROM temporary_restrictions')[0].outcome).toBe('SUSPICIOUS');
+    raw.close();
+  });
+
+  it('rejects a score below the approved 70-point restriction floor without persisting anything', () => {
+    const store = makeStore();
+    expect(() => store.createTemporaryRestriction(baseInput({ riskScore: 69 }))).toThrow(/at least 70/);
+    store.close();
+    const raw = inspectDatabase(dbPath());
+    expect(rows(raw, 'SELECT * FROM temporary_restrictions')).toHaveLength(0);
+    raw.close();
   });
 
   it('persists the exact-email subject as a SHA-256 hash only — no cleartext email at rest', () => {
@@ -122,11 +173,11 @@ describe('temporary restriction creation', () => {
   it('prevents duplicate ACTIVE restrictions for the same subject and scope', () => {
     const store = makeStore();
     const first = store.createTemporaryRestriction(baseInput());
-    const second = store.createTemporaryRestriction(baseInput({ riskScore: 75 }));
+    const second = store.createTemporaryRestriction(baseInput({ riskScore: 100 }));
     expect(first.created).toBe(true);
     expect(second.created).toBe(false);
     expect(second.restriction.id).toBe(first.restriction.id);
-    expect(second.restriction.riskScore).toBe(95); // the ORIGINAL row is returned untouched
+    expect(second.restriction.riskScore).toBe(75); // the ORIGINAL row is returned untouched (not the new caller's 100)
     expect(second.restriction.createdAt).toBe(T0);
     store.close();
     const raw = inspectDatabase(dbPath());
@@ -468,14 +519,107 @@ describe('record shape', () => {
       subjectHash: sha256(DOMAIN),
       subjectLabel: DOMAIN,
       reasonCodes: ['DOMAIN_VELOCITY_SPIKE', 'SMTP_CATCH_ALL', 'DOMAIN_WIDE_CORROBORATED'],
-      riskScore: 95,
+      riskScore: 75,
       riskThreshold: 70,
       policyVersion: 'dess-risk-policy-1',
       evidenceDigest: sha256('evidence'),
       createdAt: T0,
       expiresAt: T0 + TEMPORARY_RESTRICTION_DURATION_MS,
+      durationMs: TEMPORARY_RESTRICTION_DURATION_MS,
+      outcome: 'SUSPICIOUS',
       active: true,
     } satisfies Partial<TemporaryRestrictionRecord>);
     store.close();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* G. Phase 5F-B migration & restart persistence                        */
+/* ------------------------------------------------------------------ */
+
+describe('Phase 5F-B migration and restart persistence', () => {
+  /** Creates a database with the PRE-5F-B temporary_restrictions shape and one legacy row (the historical fixed 168-hour policy). */
+  function createLegacyDatabase(): void {
+    const db = new Database(dbPath());
+    db.exec(`
+      CREATE TABLE temporary_restrictions (
+          id               INTEGER PRIMARY KEY AUTOINCREMENT,
+          subject_type     TEXT NOT NULL CHECK (subject_type IN ('exact_email','domain')),
+          subject_hash     TEXT NOT NULL CHECK (length(subject_hash) = 64),
+          subject_label    TEXT,
+          reason_codes     TEXT NOT NULL,
+          risk_score       INTEGER NOT NULL CHECK (risk_score BETWEEN 0 AND 100),
+          risk_threshold   INTEGER NOT NULL CHECK (risk_threshold > 0),
+          policy_version   TEXT NOT NULL,
+          evidence_digest  TEXT NOT NULL CHECK (length(evidence_digest) = 64),
+          created_at       INTEGER NOT NULL,
+          expires_at       INTEGER NOT NULL CHECK (expires_at > created_at),
+          active           INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1))
+      );
+      CREATE UNIQUE INDEX idx_temp_restrictions_active_subject
+          ON temporary_restrictions(subject_type, subject_hash) WHERE active = 1;
+    `);
+    db.prepare(
+      `INSERT INTO temporary_restrictions (
+         subject_type, subject_hash, subject_label, reason_codes, risk_score,
+         risk_threshold, policy_version, evidence_digest, created_at, expires_at, active
+       ) VALUES ('exact_email', ?, NULL, ?, 75, 70, 'dess-risk-policy-1', ?, ?, ?, 1)`,
+    ).run(
+      sha256(EMAIL),
+      JSON.stringify(['DOMAIN_VELOCITY_SPIKE']),
+      sha256('legacy evidence'),
+      T0,
+      T0 + TEMPORARY_RESTRICTION_DURATION_MS,
+    );
+    db.close();
+  }
+
+  it('migrates a pre-5F-B database idempotently: columns added, legacy row preserved with its exact 168-hour duration', () => {
+    createLegacyDatabase();
+    const store = makeStore();
+    const record = store.findActiveRestriction('exact_email', EMAIL, { now: T0 });
+    expect(record).not.toBeNull();
+    expect(record?.durationMs).toBe(TEMPORARY_RESTRICTION_DURATION_MS); // the row's TRUE historical duration
+    expect(record?.outcome).toBe('SUSPICIOUS'); // every legacy restriction was a score-threshold decision
+    expect(record?.expiresAt).toBe(T0 + TEMPORARY_RESTRICTION_DURATION_MS);
+    expect(record?.riskScore).toBe(75);
+    expect(record?.evidenceDigest).toBe(sha256('legacy evidence'));
+    store.close();
+
+    /* Reopening again is a no-op (the migration is idempotent). */
+    const reopened = makeStore();
+    expect(reopened.findActiveRestriction('exact_email', EMAIL, { now: T0 })).toMatchObject({
+      durationMs: TEMPORARY_RESTRICTION_DURATION_MS,
+      outcome: 'SUSPICIOUS',
+    });
+    reopened.close();
+    const raw = inspectDatabase(dbPath());
+    const legacy = rows(raw, 'SELECT * FROM temporary_restrictions');
+    expect(legacy).toHaveLength(1); // restriction history preserved — nothing duplicated or rewritten
+    expect(legacy[0].subject_hash).toBe(sha256(EMAIL));
+    expect(legacy[0].duration_ms).toBe(TEMPORARY_RESTRICTION_DURATION_MS);
+    expect(legacy[0].outcome).toBe('SUSPICIOUS');
+    raw.close();
+  });
+
+  it('a migrated legacy database can still create fresh restrictions with dynamic durations', () => {
+    createLegacyDatabase();
+    const store = makeStore();
+    const later = T0 + TEMPORARY_RESTRICTION_DURATION_MS + HOUR_MS; // after the legacy row's expiry
+    const fresh = store.createTemporaryRestriction(baseInput({ riskScore: 90, now: later }));
+    expect(fresh.created).toBe(true); // the lazy sweep freed the unique index behind the legacy row
+    expect(fresh.restriction.durationMs).toBe(30 * DAY_MS);
+    expect(fresh.restriction.expiresAt).toBe(later + 30 * DAY_MS);
+    store.close();
+  });
+
+  it('dynamic durations survive close/reopen (restart persistence)', () => {
+    const store = makeStore();
+    const created = store.createTemporaryRestriction(baseInput({ riskScore: 85 })); // 14-day tier
+    const original = { ...created.restriction };
+    store.close();
+    const reopened = makeStore();
+    expect(reopened.findActiveRestriction('exact_email', EMAIL, { now: T0 })).toEqual(original);
+    reopened.close();
   });
 });

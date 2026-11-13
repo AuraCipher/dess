@@ -160,6 +160,13 @@ CREATE TABLE IF NOT EXISTS intelligence_source_syncs (
 --    as inactive once expires_at <= now, even while active is still 1 —
 --    correctness never depends on a cleanup task. Rows may linger after
 --    expiry (audit trail) but are deactivated by lazy/maintenance sweeps.
+--    Phase 5F-B (§8.12): duration_ms records the EXACT policy duration
+--    selected from the FINAL score (expires_at = created_at + duration_ms),
+--    and outcome records the verification-outcome category behind the
+--    restriction — every score-based restriction is 'SUSPICIOUS' (the four
+--    categories are VERIFIED / UNCERTAIN / SUSPICIOUS / CONFIRMED_DISPOSABLE).
+--    Pre-5F-B databases are migrated at open (idempotent ALTER TABLE) with
+--    their true historical 168-hour duration and 'SUSPICIOUS' backfilled.
 CREATE TABLE IF NOT EXISTS temporary_restrictions (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     subject_type     TEXT NOT NULL CHECK (subject_type IN ('exact_email','domain')),
@@ -172,6 +179,8 @@ CREATE TABLE IF NOT EXISTS temporary_restrictions (
     evidence_digest  TEXT NOT NULL CHECK (length(evidence_digest) = 64),
     created_at       INTEGER NOT NULL,
     expires_at       INTEGER NOT NULL CHECK (expires_at > created_at),
+    duration_ms      INTEGER NOT NULL CHECK (duration_ms > 0), -- Phase 5F-B: exact duration derived from the FINAL score
+    outcome          TEXT NOT NULL CHECK (outcome IN ('VERIFIED','UNCERTAIN','SUSPICIOUS','CONFIRMED_DISPOSABLE')), -- Phase 5F-B: outcome category behind the restriction
     active           INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1))
 );
 

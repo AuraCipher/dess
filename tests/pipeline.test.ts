@@ -43,6 +43,7 @@ import type { SmtpProbeResult, SmtpProbeStatus } from '../src/core/engine/smtp-p
 import {
   DEFAULT_BLOCK_THRESHOLD,
   POLICY_VERSION,
+  restrictionDurationForScore,
   type VelocityRiskEvidence,
 } from '../src/core/engine/risk-scoring';
 import {
@@ -383,7 +384,7 @@ describe('active temporary restriction hot path', () => {
       subjectType: 'exact_email',
       subject: EMAIL,
       reasonCodes: ['EXACT_EMAIL_DEFAULT'],
-      riskScore: 95,
+      riskScore: 75, // 70–79 tier ⇒ the 7-day duration the clock math below assumes
       riskThreshold: DEFAULT_BLOCK_THRESHOLD,
       policyVersion: POLICY_VERSION,
       evidenceDigest: sha256('prior evidence'),
@@ -398,10 +399,10 @@ describe('active temporary restriction hot path', () => {
     store.close();
   });
 
-  it('after expiry a fresh qualifying assessment creates a NEW 7-day restriction', async () => {
+  it('after expiry a fresh qualifying assessment creates a NEW restriction with the FINAL-score duration (80 → 14 days)', async () => {
     const harness = makeHarness({
       inspection: riskyInspection(),
-      velocity: BOTH_SPIKES, // 20 (no-MX/SPF/DMARC) + 10 entropy + 60 = 90 ≥ 70 (no ASN → exact-email scope)
+      velocity: BOTH_SPIKES, // 20 (no-MX/SPF/DMARC) + 60 (both spikes, ONE family) = 80 ≥ 70 (no ASN → exact-email scope)
       asn: false,
       probe: probeResult('rejected'),
     });
@@ -409,7 +410,7 @@ describe('active temporary restriction hot path', () => {
       subjectType: 'exact_email',
       subject: EMAIL,
       reasonCodes: ['EXACT_EMAIL_DEFAULT'],
-      riskScore: 95,
+      riskScore: 75, // 70–79 tier ⇒ 7-day duration, matching the clock math below
       riskThreshold: DEFAULT_BLOCK_THRESHOLD,
       policyVersion: POLICY_VERSION,
       evidenceDigest: sha256('prior evidence'),
@@ -419,7 +420,11 @@ describe('active temporary restriction hot path', () => {
     const outcome = await harness.pipeline.verify(EMAIL);
     expect(outcome.blockReason).toBe('risk_threshold_reached');
     expect(outcome.restriction?.created).toBe(true);
-    expect(outcome.restriction?.expiresAt).toBe(currentNow + TEMPORARY_RESTRICTION_DURATION_MS);
+    /* Phase 5F-B: the NEW duration comes from the NEW final score (80),
+     * not from the expired restriction and not from a fixed default. */
+    expect(outcome.riskScore).toBe(80);
+    expect(outcome.restriction?.durationMs).toBe(restrictionDurationForScore(80));
+    expect(outcome.restriction?.expiresAt).toBe(currentNow + restrictionDurationForScore(80));
     expect(outcome.activeRestriction).toBeNull(); // the NEW restriction was created this run
     harness.store.close();
     const raw = inspectDatabase(dbPath());
@@ -522,7 +527,15 @@ describe('below-threshold verifications', () => {
     });
     const outcome = await harness.pipeline.verify(EMAIL);
     expect(outcome.riskScore).toBe(0);
-    expect(outcome.blockReason).toBe('cleared');
+    /* Phase 5F-B: a resolver outage is UNCERTAIN, not 'cleared' — the
+     * decision could not be grounded. No restriction, retryable, and the
+     * DNS-derived signals stay zero-point unavailable evidence. */
+    expect(outcome.blockReason).toBe('uncertain');
+    expect(outcome.isValid).toBe(false);
+    expect(outcome.outcome).toBe('UNCERTAIN');
+    expect(outcome.retryable).toBe(true);
+    expect(outcome.outcomeReasons).toContain('DNS_STAGE_UNAVAILABLE');
+    expect(outcome.restriction).toBeNull();
     const spf = outcome.signals.find((finding) => finding.signal === 'MISSING_SPF');
     const dmarc = outcome.signals.find((finding) => finding.signal === 'MISSING_DMARC');
     expect(spf?.status).toBe('unavailable');
@@ -542,6 +555,11 @@ describe('below-threshold verifications', () => {
     expect(spf?.status).toBe('applied');
     expect(dmarc?.status).toBe('unavailable');
     expect(outcome.blockReason).toBe('cleared');
+    /* Phase 5F-B: degraded DNS with a DEFINITIVE mail path (MX confirmed)
+     * does NOT manufacture uncertainty — the assessment completes as VERIFIED. */
+    expect(outcome.outcome).toBe('VERIFIED');
+    expect(outcome.retryable).toBe(false);
+    expect(outcome.outcomeReasons).toEqual(['RISK_BELOW_THRESHOLD']);
     harness.store.close();
   });
 
@@ -713,13 +731,15 @@ describe('restriction decisions (final score only)', () => {
     expect(outcome.restriction?.created).toBe(true);
     expect(outcome.restriction?.persisted).toBe(true);
     expect(outcome.restriction?.subjectHash).toBe(sha256(EMAIL));
-    expect(outcome.restriction?.expiresAt).toBe(currentNow + TEMPORARY_RESTRICTION_DURATION_MS);
+    expect(outcome.restriction?.durationMs).toBe(restrictionDurationForScore(80)); // 14-day tier
+    expect(outcome.restriction?.expiresAt).toBe(currentNow + restrictionDurationForScore(80));
     expect(outcome.restriction?.corroboration?.families).toEqual(['velocity']);
     expect(outcome.restriction?.record?.subjectLabel).toBeNull(); // no cleartext email at rest
     expect(outcome.restriction?.record?.reasonCodes).toContain('EXACT_EMAIL_DEFAULT');
     expect(outcome.restriction?.record?.reasonCodes).toContain('DOMAIN_VELOCITY_SPIKE');
     expect(outcome.restriction?.record?.policyVersion).toBe(POLICY_VERSION);
     expect(outcome.restriction?.record?.riskScore).toBe(80);
+    expect(outcome.restriction?.record?.outcome).toBe('SUSPICIOUS'); // score-based restriction ⇒ SUSPICIOUS
     expect(outcome.restriction?.record?.evidenceDigest).toMatch(/^[0-9a-f]{64}$/);
     harness.store.close();
   });
@@ -988,7 +1008,13 @@ describe('dedup, audit and intelligence metadata', () => {
     expect(outcome.infrastructure?.dnsStatus).toBe('unavailable');
     const spf = outcome.signals.find((finding) => finding.signal === 'MISSING_SPF');
     expect(spf?.status).toBe('unavailable');
-    expect(outcome.blockReason).toBe('cleared');
+    /* Phase 5F-B: no DNS stage ⇒ no groundable decision ⇒ UNCERTAIN. */
+    expect(outcome.blockReason).toBe('uncertain');
+    expect(outcome.isValid).toBe(false);
+    expect(outcome.outcome).toBe('UNCERTAIN');
+    expect(outcome.retryable).toBe(true);
+    expect(outcome.outcomeReasons).toContain('DNS_STAGE_UNAVAILABLE');
+    expect(outcome.restriction).toBeNull();
     store.close();
   });
 });

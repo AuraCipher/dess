@@ -44,6 +44,11 @@ import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import type { DnsInspectionResult, DnsQueryStatus, MxRecordInfo } from '../engine/dns-intel';
+import {
+  VERIFICATION_OUTCOME_CATEGORIES,
+  restrictionDurationForScore,
+  type VerificationOutcomeCategory,
+} from '../engine/risk-scoring';
 
 /* ------------------------------------------------------------------ */
 /* Locked project constants                                            */
@@ -878,9 +883,12 @@ function mapSyncRow(row: IntelligenceSourceSyncRow): IntelligenceSourceSyncRecor
 export type TemporaryRestrictionSubjectType = 'exact_email' | 'domain';
 
 /**
- * Approved policy duration: EXACTLY 7 days = 168 hours from creation
- * (DESS_DECISIONS.md §8.11). Deliberately NOT configurable — the approved
- * policy is fixed; tests advance the clock instead of weakening the value.
+ * The 70–79 FINAL-score tier duration: EXACTLY 7 days = 168 hours
+ * (DESS_DECISIONS.md §8.11/§8.12). Since Phase 5F-B the duration of each new
+ * restriction is derived from its final score via restrictionDurationForScore()
+ * (7/14/30/90-day tiers); this constant remains (a) that first tier and
+ * (b) the legacy backfill value — every pre-5F-B row was created with this
+ * exact duration, so the migration restores it faithfully. Not configurable.
  */
 export const TEMPORARY_RESTRICTION_DURATION_MS = 168 * 60 * 60 * 1000;
 
@@ -901,8 +909,12 @@ export interface TemporaryRestrictionRecord {
   evidenceDigest: string;
   /** Unix ms. */
   createdAt: number;
-  /** Unix ms; created_at + TEMPORARY_RESTRICTION_DURATION_MS (fixed). */
+  /** Unix ms; created_at + durationMs (Phase 5F-B dynamic policy duration). */
   expiresAt: number;
+  /** Exact duration (ms) derived from the FINAL score — never caller-supplied, never configurable. */
+  durationMs: number;
+  /** Verification outcome category behind the restriction (Phase 5F-B §8.12). */
+  outcome: VerificationOutcomeCategory;
   /** Stored flag; NOTE activity is judged by expiresAt against the clock, never by this flag alone. */
   active: boolean;
 }
@@ -939,6 +951,10 @@ interface TemporaryRestrictionRow {
   evidence_digest: string;
   created_at: number;
   expires_at: number;
+  /** Phase 5F-B: exact duration (ms) selected from the final score. */
+  duration_ms: number;
+  /** Phase 5F-B: outcome category behind the restriction. */
+  outcome: string;
   active: number;
 }
 
@@ -970,8 +986,26 @@ function mapRestrictionRow(row: TemporaryRestrictionRow): TemporaryRestrictionRe
     evidenceDigest: row.evidence_digest,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
+    durationMs: requireRestrictionDurationMs(row.duration_ms),
+    outcome: requireRestrictionOutcome(row.outcome),
     active: row.active === 1,
   };
+}
+
+/** Validates a persisted restriction-outcome category (Phase 5F-B §8.12). */
+function requireRestrictionOutcome(value: unknown): VerificationOutcomeCategory {
+  if (typeof value !== 'string' || !VERIFICATION_OUTCOME_CATEGORIES.includes(value as VerificationOutcomeCategory)) {
+    throw new Error(`${LOG_TAG} restriction outcome must be one of: ${VERIFICATION_OUTCOME_CATEGORIES.join(', ')}`);
+  }
+  return value as VerificationOutcomeCategory;
+}
+
+/** Validates a persisted restriction duration (positive integer milliseconds). */
+function requireRestrictionDurationMs(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`${LOG_TAG} restriction durationMs must be a positive integer (milliseconds)`);
+  }
+  return value;
 }
 
 /** Small JSON string[] parser for persisted reason_codes (defensive: corrupt JSON ⇒ []). */
@@ -1017,6 +1051,33 @@ function requireRestrictionSubject(
 function isUniqueConstraintError(error: unknown): boolean {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT') && code.includes('UNIQUE');
+}
+
+/**
+ * Phase 5F-B runtime migration (idempotent, forward-only): databases created
+ * before this phase hold a temporary_restrictions table WITHOUT the
+ * duration_ms / outcome columns. The fresh DDL in schema.sql already defines
+ * them, but its IF NOT EXISTS statements are no-ops on an existing table, so
+ * the columns are added here exactly when missing. Legacy rows were ALL
+ * created under the fixed 168-hour policy, so duration_ms is backfilled with
+ * TEMPORARY_RESTRICTION_DURATION_MS (their true historical duration —
+ * expires_at was always created_at + 168 h) and outcome with 'SUSPICIOUS'
+ * (they were all score-threshold decisions). Nothing else is modified: no
+ * row is rewritten, no index changes, no restriction history is damaged.
+ * (ALTER TABLE ADD COLUMN cannot carry the fresh-DDL CHECK constraints;
+ * the runtime validators in mapRestrictionRow enforce the values instead.)
+ */
+function migrateTemporaryRestrictionsSchema(db: Database.Database): void {
+  const columns = db.pragma('table_info(temporary_restrictions)') as Array<{ name: string }>;
+  const present = new Set(columns.map((column) => column.name));
+  if (!present.has('duration_ms')) {
+    db.exec(
+      `ALTER TABLE temporary_restrictions ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT ${TEMPORARY_RESTRICTION_DURATION_MS}`,
+    );
+  }
+  if (!present.has('outcome')) {
+    db.exec(`ALTER TABLE temporary_restrictions ADD COLUMN outcome TEXT NOT NULL DEFAULT 'SUSPICIOUS'`);
+  }
 }
 
 /** Bulk-import normalizers: an entry that cannot be normalized counts as invalid. */
@@ -1167,6 +1228,7 @@ export class LocalStore {
       db.pragma('foreign_keys = ON');
       db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
       db.exec(readFileSync(this.schemaPath, 'utf8'));
+      migrateTemporaryRestrictionsSchema(db);
     } catch (cause) {
       try { db?.close(); } catch { /* best effort during failure handling */ }
       throw new Error(
@@ -1474,9 +1536,15 @@ export class LocalStore {
   /* ---------------------------------------------------------------- */
 
   /**
-   * Creates a seven-day temporary restriction (fixed duration:
-   * TEMPORARY_RESTRICTION_DURATION_MS — the approved policy is not
-   * configurable). Guarantees:
+   * Creates a score-based temporary restriction whose duration is DERIVED
+   * from the validated FINAL risk score (Phase 5F-B §8.12 tiers: 70–79 ⇒ 7d,
+   * 80–89 ⇒ 14d, 90–99 ⇒ 30d, 100 ⇒ 90d; below 70 throws — the approved
+   * policy floor). The duration is never caller-supplied and not
+   * configurable, which structurally guarantees the expiry always reflects
+   * the final score. The persisted outcome category is 'SUSPICIOUS': every
+   * score-based restriction IS the SUSPICIOUS outcome (a
+   * CONFIRMED_DISPOSABLE classification never creates a restriction — its
+   * block policy is unapproved). Guarantees:
    *   - ALL input validation happens BEFORE the transaction opens;
    *   - a lazy subject sweep runs INSIDE the transaction, so an
    *     expired-but-unswept row can never block creation;
@@ -1514,7 +1582,13 @@ export class LocalStore {
     const policyVersion = requireNonEmptyString(input.policyVersion, 'policyVersion', 64);
     const evidenceDigest = requireEvidenceDigest(input.evidenceDigest);
     const createdAt = resolveNow(input.now, 'now override');
-    const expiresAt = createdAt + TEMPORARY_RESTRICTION_DURATION_MS;
+    /* Phase 5F-B: the duration is DERIVED from the validated FINAL risk
+     * score — never caller-supplied (which structurally guarantees that the
+     * expiry always reflects the final score) and throws below the approved
+     * 70-point floor. Every score-based restriction IS 'SUSPICIOUS'. */
+    const durationMs = restrictionDurationForScore(input.riskScore);
+    const restrictionOutcome: VerificationOutcomeCategory = 'SUSPICIOUS';
+    const expiresAt = createdAt + durationMs;
     const reasonCodesJson = JSON.stringify(reasonCodes);
     const key = restrictionCacheKey(subjectType, hash);
 
@@ -1540,6 +1614,8 @@ export class LocalStore {
         evidenceDigest,
         createdAt,
         expiresAt,
+        durationMs,
+        restrictionOutcome,
       );
       const inserted = this.stmtSelectRestrictionByRowid.get(result.lastInsertRowid) as TemporaryRestrictionRow;
       return { created: true, row: inserted };
@@ -2821,8 +2897,8 @@ export class LocalStore {
       INSERT INTO temporary_restrictions (
         subject_type, subject_hash, subject_label, reason_codes,
         risk_score, risk_threshold, policy_version, evidence_digest,
-        created_at, expires_at, active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        created_at, expires_at, duration_ms, outcome, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `);
     this.stmtExpireRestrictionsBySubject = this.db.prepare(`
       UPDATE temporary_restrictions SET active = 0
