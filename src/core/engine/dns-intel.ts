@@ -377,6 +377,25 @@ export class DnsIntel {
   }
 
   /**
+   * Location this engine reads the optional GeoLite2-ASN.mmdb from
+   * (Phase 5F-D startup diagnostics; the configured or module-relative
+   * default path, exactly as passed to the ASN loader).
+   */
+  public get asnDatabasePath(): string {
+    return this.mmdbPath;
+  }
+
+  /**
+   * True when the optional offline ASN database loaded successfully.
+   * Authoritative after {@link initialize} (or any inspection); false
+   * before and whenever the database is missing/corrupt — a degraded,
+   * zero-point state, never a startup failure.
+   */
+  public isAsnDatabaseAvailable(): boolean {
+    return this.asnAvailable;
+  }
+
+  /**
    * Inspects one domain's DNS infrastructure under a single overall deadline.
    * Never throws for domain-level problems — invalid input returns a
    * structured `unavailable` result.

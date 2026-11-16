@@ -83,6 +83,17 @@ export class InternalVelocityProvider implements VelocityEvidenceProvider {
   }
 
   /**
+   * The observation store this provider is bound to (Phase 5F-D). Exposed
+   * read-only so the composition root — and its integration tests — can
+   * PROVE that the pipeline's observation writer and this provider share
+   * the same LocalStore/database instance (directive §3); the provider
+   * never opens a second store of its own.
+   */
+  public get localStore(): LocalStore {
+    return this.store;
+  }
+
+  /**
    * Two independent determinations over the SAME assessment instant: both
    * windows are evaluated against one clock reading, so a provider answer
    * is a consistent snapshot. Per-signal failure isolation: one signal's
