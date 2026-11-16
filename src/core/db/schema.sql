@@ -193,4 +193,57 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_temp_restrictions_active_subject
 CREATE INDEX IF NOT EXISTS idx_temp_restrictions_expires_at
     ON temporary_restrictions(expires_at);
 
+-- 10. Internal velocity observations (Phase 5F-C; policy: DESS_DECISIONS.md
+--     §8.13, EX-16). Raw submissions DESS itself observed — DOMAIN velocity
+--     keys on (normalized email, domain), MX-IP velocity on (normalized
+--     email, domain, primary routing IP). PRIVACY: the email address is
+--     NEVER stored — only its SHA-256 hash (the documented, standard
+--     subject-hash convention shared with temporary_restrictions). The
+--     domain and IP are stored plainly because the rest of the schema
+--     (blocked_domains, verification_logs, domain_intelligence) already
+--     stores them and they are infrastructure facts, not personal data.
+--     No client IP, no local part, no user agent — nothing else.
+--     DEDUP: the unique indexes are the database-level duplicate invariant;
+--     the 24-hour sliding dedup window is enforced atomically by the
+--     record statements (INSERT ... ON CONFLICT DO UPDATE ... WHERE the
+--     existing row is at least dedupWindowMs old), so correctness never
+--     depends on cleanup and concurrent creators across instances can
+--     never count one submission twice. WINDOW QUERIES always filter by
+--     observed_at against their own cutoff — expired rows never count even
+--     when physical cleanup has not run yet. RETENTION: bounded to
+--     VELOCITY_POLICY.retentionMs (24 h = exactly the dedup period; a row
+--     older than that can neither suppress a duplicate nor count in any
+--     window) — purged by the retention timer, never per request.
+--     No `id` column: the natural unique key IS the dedup identity; rowid
+--     is never needed (no per-row update/delete by id exists).
+--     These are verification-SUBMISSION observations: DESS does not know
+--     whether a user completed a registration elsewhere, so nothing here
+--     may be reported as a confirmed signup.
+CREATE TABLE IF NOT EXISTS velocity_domain_observations (
+    email_hash  TEXT NOT NULL CHECK (length(email_hash) = 64),  -- SHA-256 hex of the normalized email (never cleartext)
+    domain      TEXT NOT NULL,                                  -- normalized registrable domain
+    observed_at INTEGER NOT NULL                                -- Unix ms
+);
+-- Database-level duplicate invariant for (email, domain) — one row per
+-- subject pair; record() refreshes its timestamp when the dedup period
+-- has fully elapsed (see local-store.ts).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_velocity_domain_subject
+    ON velocity_domain_observations(email_hash, domain);
+-- Rolling-window distinct counts for one domain.
+CREATE INDEX IF NOT EXISTS idx_velocity_domain_window
+    ON velocity_domain_observations(domain, observed_at);
+
+CREATE TABLE IF NOT EXISTS velocity_mxip_observations (
+    email_hash  TEXT NOT NULL CHECK (length(email_hash) = 64),  -- SHA-256 hex of the normalized email (never cleartext)
+    domain      TEXT NOT NULL,                                  -- normalized registrable domain the email was submitted to
+    ip          TEXT NOT NULL,                                  -- canonical primary mail-routing IP (IPv4/IPv6)
+    observed_at INTEGER NOT NULL                                -- Unix ms
+);
+-- Database-level duplicate invariant for (email, domain, IP).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_velocity_mxip_subject
+    ON velocity_mxip_observations(email_hash, domain, ip);
+-- Rolling-window distinct counts for one IP (addresses AND domains).
+CREATE INDEX IF NOT EXISTS idx_velocity_mxip_window
+    ON velocity_mxip_observations(ip, observed_at);
+
 CREATE INDEX IF NOT EXISTS idx_source_syncs_source_time ON intelligence_source_syncs(source_id, attempted_at);

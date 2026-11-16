@@ -29,13 +29,26 @@
  *     (statistics, integrity check, WAL-aware online backup, purge with
  *     grace). Intelligence operations read SQLite directly and never touch
  *     the four hot-path RAM Sets; no extra caching layer is introduced.
+ *   - Phase 5F-A: automated temporary restrictions with an active-per-subject
+ *     database invariant (partial unique index), a RAM hot-path cache and
+ *     lazy subject sweeps inside the creation transaction.
+ *   - Phase 5F-B: confidence-aware verification and dynamic restriction
+ *     durations (score-selected duration policy, persisted outcome category).
+ *   - Phase 5F-C: internal velocity observation storage (EX-16, §8.13) —
+ *     two narrow observation tables keyed by SHA-256 subject hash
+ *     (never cleartext emails), atomic single-statement 24 h sliding-dedup
+ *     upserts, indexed rolling-window counts with explicit cutoffs, and a
+ *     bounded 24 h retention purge on the retention timer. Windows and
+ *     thresholds live in ../engine/velocity-policy (§8.13), not here.
  *
- * Phase 4 + Phase 5C scope. Explicitly out of scope: email normalization,
- * DNS/ASN/SMTP execution (the store only PERSISTS inspection results;
- * refreshDomainIntelligence() takes the engine as an injected callback),
- * risk scoring, auto-ban logic, threat-intelligence fetching (sources are
- * registered metadata only — no providers/URLs are invented, OD-02/OD-03
- * stay open), API/CLI surfaces.
+ * Phase 4 + Phase 5C/5F-A/5F-B/5F-C scope. Explicitly out of scope: email
+ * normalization, DNS/ASN/SMTP execution (the store only PERSISTS inspection
+ * results; refreshDomainIntelligence() takes the engine as an injected
+ * callback), risk scoring, auto-ban logic, threat-intelligence fetching
+ * (sources are registered metadata only — no providers/URLs are invented,
+ * OD-02/OD-03 stay open), velocity DETERMINATIONS (the store only stores
+ * observations and returns counts; the provider interprets them), API/CLI
+ * surfaces.
  */
 
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -49,6 +62,7 @@ import {
   restrictionDurationForScore,
   type VerificationOutcomeCategory,
 } from '../engine/risk-scoring';
+import { VELOCITY_POLICY } from '../engine/velocity-policy';
 
 /* ------------------------------------------------------------------ */
 /* Locked project constants                                            */
@@ -472,6 +486,90 @@ function ipLookupKey(input: string): string | null {
   const trimmed = input.trim();
   if (isIP(trimmed) === 0) return null;
   return trimmed.toLowerCase();
+}
+
+/**
+ * Canonical identity for a velocity-observation IP (EX-16): every textual
+ * representation of the same address maps to exactly one stored key.
+ * IPv4: Node's isIP rejects leading-zero octets, so a validated dotted
+ * address is already canonical (lowercase is a no-op for digits).
+ * IPv6: expanded to the full 8-hextet lowercase form — `2001:0DB8:0::1`,
+ * `2001:db8::1` and `0:0:0:0:0:0:0:1` become the same string — including
+ * IPv4-mapped tails in every accepted spelling (`::ffff:192.0.2.1` ≡
+ * `::ffff:c000:201` ≡ `0:0:0:0:0:ffff:192.0.2.1`). The input is lowercased
+ * before validation because isIP accepts uppercase hex. Hostnames are never
+ * accepted (isIP gates), and IPv6 zone identifiers (`fe80::1%eth0`) are
+ * rejected: a scoped address is not a global mail-routing identity and its
+ * text is ambiguous.
+ */
+function canonicalizeIp(input: string, kind: string): string {
+  if (typeof input !== 'string') throw new TypeError(`${LOG_TAG} ${kind} must be a string`);
+  const trimmed = input.trim().toLowerCase();
+  const version = isIP(trimmed);
+  if (version === 0) throw new Error(`${LOG_TAG} invalid ${kind}: ${JSON.stringify(input)}`);
+  if (trimmed.includes('%')) {
+    throw new Error(`${LOG_TAG} ${kind} must not carry an IPv6 zone identifier: ${JSON.stringify(input)}`);
+  }
+  if (version === 4) return trimmed;
+  return expandIpv6Hextets(trimmed)
+    .map((hextet) => hextet.toString(16))
+    .join(':');
+}
+
+/**
+ * Expands a validated (isIP === 6) IPv6 address into its eight 16-bit
+ * hextet values so every accepted textual spelling maps to one canonical
+ * form. Handles `::` compression (at most one, per RFC 4291) and the
+ * embedded dotted-quad IPv4 tail in every position Node accepts it
+ * (compressed `::ffff:192.0.2.1` and fully written `0:0:0:0:0:ffff:192.0.2.1`).
+ * The input must already be lowercase (canonicalizeIp normalizes it).
+ */
+function expandIpv6Hextets(address: string): number[] {
+  const invalid = (): Error => new Error(`${LOG_TAG} invalid IPv6 address: ${JSON.stringify(address)}`);
+
+  /**
+   * Parses one side of the address (the text before, or after, `::`; the
+   * whole address when uncompressed). Empty side => no groups; every other
+   * colon-separated group is a hex hextet, and a dotted quad — which always
+   * replaces the final TWO hextets — may only be the last group of a side.
+   */
+  const parseSide = (text: string): number[] => {
+    if (text === '') return [];
+    const parts = text.split(':');
+    // An empty part inside a side is always a leftover `::` artifact
+    // (`1:::2`) — unreachable for isIP-validated input, rejected defensively.
+    if (parts.some((part, index) => index < parts.length - 1 && part === '')) throw invalid();
+    const groups: number[] = [];
+    for (let index = 0; index < parts.length; index += 1) {
+      const part = parts[index];
+      if (part.includes('.')) {
+        if (index !== parts.length - 1) throw invalid();
+        const octets = part.split('.').map((octet) => Number(octet));
+        if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+          throw invalid();
+        }
+        groups.push(((octets[0] << 8) | octets[1]) >>> 0, ((octets[2] << 8) | octets[3]) >>> 0);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(part)) throw invalid();
+        groups.push(parseInt(part, 16));
+      }
+    }
+    return groups;
+  };
+
+  const doubleColonIndex = address.indexOf('::');
+  if (doubleColonIndex !== -1 && address.indexOf('::', doubleColonIndex + 1) !== -1) throw invalid();
+  const headGroups = parseSide(doubleColonIndex === -1 ? address : address.slice(0, doubleColonIndex));
+  const tailGroups = doubleColonIndex === -1 ? [] : parseSide(address.slice(doubleColonIndex + 2));
+
+  const missing = 8 - headGroups.length - tailGroups.length;
+  if (missing < 0) throw invalid();
+  // Without `::` every hextet must be written out; with `::` the run it
+  // stands for must contain at least one hextet (Node rejects `1:2:3:4:5:6:7:8::`).
+  if (doubleColonIndex === -1 && missing !== 0) throw invalid();
+  if (doubleColonIndex !== -1 && missing === 0) throw invalid();
+  const middle = doubleColonIndex === -1 ? [] : new Array<number>(missing).fill(0);
+  return [...headGroups, ...middle, ...tailGroups];
 }
 
 function requireSource(input: string): string {
@@ -1194,6 +1292,16 @@ export class LocalStore {
   private stmtSelectRestrictionByRowid!: Database.Statement;
   private stmtSelectAllActiveRestrictions!: Database.Statement;
 
+  /* Phase 5F-C: internal velocity observations (EX-16). The record upserts
+   * bind the dedup period as the fourth/fifth parameter (verified: bound
+   * parameters work inside ON CONFLICT ... DO UPDATE ... WHERE). */
+  private stmtInsertVelocityDomainObservation!: Database.Statement;
+  private stmtInsertVelocityMxIpObservation!: Database.Statement;
+  private stmtSelectDomainVelocityCount!: Database.Statement;
+  private stmtSelectMxIpVelocityCounts!: Database.Statement;
+  private stmtPurgeVelocityDomainObservations!: Database.Statement;
+  private stmtPurgeVelocityMxIpObservations!: Database.Statement;
+
   constructor(options: LocalStoreOptions = {}) {
     const opts = {
       retentionDays: DEFAULT_RETENTION_DAYS,
@@ -1250,6 +1358,9 @@ export class LocalStore {
 
       // Blueprint §14 item 5: run an initial retention sweep at open.
       this.purgeExpiredLogs(this.retentionDays);
+      // Phase 5F-C: bounded initial sweep of expired velocity observations
+      // (same rationale; correctness never depends on either sweep).
+      this.purgeExpiredVelocityObservations();
       this.startRetentionTimer();
     } catch (cause) {
       try { this.db.close(); } catch { /* best effort during failure handling */ }
@@ -1914,6 +2025,7 @@ export class LocalStore {
       this.retentionSweepRunning = true;
       try {
         this.purgeExpiredLogs();
+        this.purgeExpiredVelocityObservations();
       } catch (cause) {
         // A background sweep must never crash the host process.
         console.warn(`${LOG_TAG} background retention sweep failed:`, cause instanceof Error ? cause.message : cause);
@@ -1929,6 +2041,153 @@ export class LocalStore {
       clearInterval(this.retentionTimer);
       this.retentionTimer = null;
     }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Phase 5F-C: internal velocity observations (EX-16, §8.13)         */
+  /* ---------------------------------------------------------------- */
+
+  /*
+   * Storage for DESS's own verification-submission history. These are
+   * OBSERVATIONS of submissions — never claims of confirmed signups — and
+   * the email address is NEVER persisted: only its SHA-256 hash (the
+   * documented subject-hash convention shared with temporary_restrictions).
+   * Domains/IPs are stored plainly because the rest of the schema already
+   * treats them as infrastructure facts (blocked_domains, verification_logs).
+   *
+   * Dedup identity: (email_hash, domain) for domain observations and
+   * (email_hash, domain, ip) for MX-IP observations — enforced by the unique
+   * indexes, so concurrent creators across store instances can never count
+   * one submission twice. The 24 h sliding dedup period is enforced by the
+   * record statements' atomic upserts; the windows, thresholds and retention
+   * live in VELOCITY_POLICY (../engine/velocity-policy), the single source
+   * of truth (§8.13).
+   *
+   * Each record method is a single committed statement: the observation is
+   * durable before it can be counted, and a failed persistence attempt
+   * throws (the caller decides) — a failed write is never reported as a
+   * recorded event.
+   */
+
+  /**
+   * Records one domain-submission observation for EX-16 domain velocity.
+   *
+   * @returns `counted: true` exactly when the observation advanced the
+   * distinct-submission history (fresh submission, or a repeat whose 24 h
+   * dedup period had fully elapsed); `false` for a suppressed duplicate.
+   */
+  public recordDomainVelocityObservation(input: {
+    subject: string;
+    domain: string;
+    observedAt?: number;
+  }): { counted: boolean } {
+    this.assertOpen();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} input must be an object`);
+    }
+    const subject = requireNonEmptyString(input.subject, 'subject', 320);
+    const domain = requireDomain(input.domain, 'domain');
+    const observedAt = resolveNow(input.observedAt, 'observedAt');
+    const result = this.stmtInsertVelocityDomainObservation.run(hashSubject(subject), domain, observedAt, VELOCITY_POLICY.dedupWindowMs);
+    return { counted: result.changes === 1 };
+  }
+
+  /**
+   * Records one MX-IP observation for EX-16 MX-IP velocity. The IP is the
+   * primary mail-routing IP already resolved by the DNS-intelligence policy
+   * (A-fallback semantics preserved upstream); no observation may be recorded
+   * without a valid routing IP — this method rejects anything that is not
+   * one (hostnames, zone-scoped addresses), and every textual spelling of
+   * the same address canonicalizes to exactly one stored key.
+   *
+   * @returns `counted: true` exactly when the observation advanced the
+   * distinct-submission history (same rule as the domain recorder).
+   */
+  public recordMxIpVelocityObservation(input: {
+    subject: string;
+    domain: string;
+    ip: string;
+    observedAt?: number;
+  }): { counted: boolean } {
+    this.assertOpen();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} input must be an object`);
+    }
+    const subject = requireNonEmptyString(input.subject, 'subject', 320);
+    const domain = requireDomain(input.domain, 'domain');
+    const ip = canonicalizeIp(input.ip, 'ip');
+    const observedAt = resolveNow(input.observedAt, 'observedAt');
+    const result = this.stmtInsertVelocityMxIpObservation.run(hashSubject(subject), domain, ip, observedAt, VELOCITY_POLICY.dedupWindowMs);
+    return { counted: result.changes === 1 };
+  }
+
+  /**
+   * Counts the DISTINCT normalized email subjects observed for one domain
+   * inside a rolling window. Window boundary: an observation exactly
+   * `windowMs` old is EXCLUDED (`observed_at > now - windowMs`) — the same
+   * conservative strict convention as restriction-expiry comparisons. The
+   * cutoff filter makes the result correct regardless of cleanup state.
+   */
+  public getDomainVelocityCount(input: { domain: string; windowMs: number; now?: number }): number {
+    this.assertOpen();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} input must be an object`);
+    }
+    const domain = requireDomain(input.domain, 'domain');
+    if (!Number.isInteger(input.windowMs) || input.windowMs <= 0) {
+      throw new Error(`${LOG_TAG} windowMs must be a positive integer (milliseconds)`);
+    }
+    const now = resolveNow(input.now, 'now');
+    const row = this.stmtSelectDomainVelocityCount.get(domain, now - input.windowMs) as { n: number };
+    return row.n;
+  }
+
+  /**
+   * Counts, in ONE query over the same snapshot, the DISTINCT normalized
+   * email subjects AND the DISTINCT domains observed behind one primary
+   * routing IP inside a rolling window (both MX-IP trigger conditions are
+   * independent measurements of the same window). Same cutoff convention
+   * as {@link getDomainVelocityCount}.
+   */
+  public getMxIpVelocityCounts(input: { ip: string; windowMs: number; now?: number }): {
+    distinctEmails: number;
+    distinctDomains: number;
+  } {
+    this.assertOpen();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} input must be an object`);
+    }
+    const ip = canonicalizeIp(input.ip, 'ip');
+    if (!Number.isInteger(input.windowMs) || input.windowMs <= 0) {
+      throw new Error(`${LOG_TAG} windowMs must be a positive integer (milliseconds)`);
+    }
+    const now = resolveNow(input.now, 'now');
+    const row = this.stmtSelectMxIpVelocityCounts.get(ip, now - input.windowMs) as {
+      distinct_emails: number;
+      distinct_domains: number;
+    };
+    return { distinctEmails: row.distinct_emails, distinctDomains: row.distinct_domains };
+  }
+
+  /**
+   * Deletes velocity observations older than the 24 h retention period
+   * (VELOCITY_POLICY.retentionMs). Bounded, runs from the open sweep and
+   * the retention timer — never per request. Correctness never relies on
+   * this: a row old enough to purge is outside every (much shorter) window
+   * anyway, and every window query filters by its own cutoff.
+   *
+   * @returns the number of deleted rows per table.
+   */
+  public purgeExpiredVelocityObservations(options: { now?: number } = {}): { domain: number; mxIp: number } {
+    this.assertOpen();
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError(`${LOG_TAG} options must be an object`);
+    }
+    const now = resolveNow(options.now, 'now');
+    const cutoff = now - VELOCITY_POLICY.retentionMs;
+    const domain = this.stmtPurgeVelocityDomainObservations.run(cutoff).changes;
+    const mxIp = this.stmtPurgeVelocityMxIpObservations.run(cutoff).changes;
+    return { domain, mxIp };
   }
 
   /* ---------------------------------------------------------------- */
@@ -2920,6 +3179,43 @@ export class LocalStore {
     );
     this.stmtSelectAllActiveRestrictions = this.db.prepare(
       'SELECT rowid AS id, * FROM temporary_restrictions WHERE active = 1 AND expires_at > ? ORDER BY created_at ASC, id ASC LIMIT ?',
+    );
+
+    /* Phase 5F-C: velocity observations. The record statements are atomic
+     * single-statement dedup upserts: a duplicate whose stored observation
+     * is LESS than dedupWindowMs old fails the WHERE arm and changes nothing
+     * (changes === 0 ⇒ suppressed); a fresh insert, or a duplicate whose
+     * dedup period fully elapsed, writes the row (changes === 1 ⇒ counted).
+     * The database unique indexes are the cross-instance duplicate invariant;
+     * no read-then-write race can ever count one submission twice. */
+    this.stmtInsertVelocityDomainObservation = this.db.prepare(`
+      INSERT INTO velocity_domain_observations (email_hash, domain, observed_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(email_hash, domain) DO UPDATE SET observed_at = excluded.observed_at
+      WHERE observed_at <= excluded.observed_at - ?
+    `);
+    this.stmtInsertVelocityMxIpObservation = this.db.prepare(`
+      INSERT INTO velocity_mxip_observations (email_hash, domain, ip, observed_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(email_hash, domain, ip) DO UPDATE SET observed_at = excluded.observed_at
+      WHERE observed_at <= excluded.observed_at - ?
+    `);
+    /* Rolling-window counts. Both always filter by their own cutoff so
+     * correctness is independent of physical cleanup; the (domain, observed_at)
+     * / (ip, observed_at) indexes make them bounded index-range scans. */
+    this.stmtSelectDomainVelocityCount = this.db.prepare(
+      'SELECT COUNT(DISTINCT email_hash) AS n FROM velocity_domain_observations WHERE domain = ? AND observed_at > ?',
+    );
+    this.stmtSelectMxIpVelocityCounts = this.db.prepare(
+      'SELECT COUNT(DISTINCT email_hash) AS distinct_emails, COUNT(DISTINCT domain) AS distinct_domains FROM velocity_mxip_observations WHERE ip = ? AND observed_at > ?',
+    );
+    /* Retention sweeps (bounded index scans on observed_at; run by the
+     * retention timer, never per request). */
+    this.stmtPurgeVelocityDomainObservations = this.db.prepare(
+      'DELETE FROM velocity_domain_observations WHERE observed_at <= ?',
+    );
+    this.stmtPurgeVelocityMxIpObservations = this.db.prepare(
+      'DELETE FROM velocity_mxip_observations WHERE observed_at <= ?',
     );
   }
 

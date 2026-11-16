@@ -24,8 +24,10 @@ const EXPECTED_TABLES = [
   'intelligence_source_syncs',
   'intelligence_sources',
   'temporary_restrictions',
+  'velocity_domain_observations',
+  'velocity_mxip_observations',
   'verification_logs',
-]; // Phase 5C + Phase 5F-A additions included; kept alphabetically sorted (test sorts the DB side).
+]; // Phase 5C + Phase 5F-A + Phase 5F-C additions included; kept alphabetically sorted (test sorts the DB side).
 
 const EXPECTED_INDEXES = [
   'idx_intelligence_asn_expires_at',
@@ -36,7 +38,11 @@ const EXPECTED_INDEXES = [
   'idx_source_syncs_source_time',
   'idx_temp_restrictions_active_subject',
   'idx_temp_restrictions_expires_at',
-]; // Phase 5C + Phase 5F-A additions included; kept alphabetically sorted (test sorts the DB side).
+  'idx_velocity_domain_subject',
+  'idx_velocity_domain_window',
+  'idx_velocity_mxip_subject',
+  'idx_velocity_mxip_window',
+]; // Phase 5C + Phase 5F-A + Phase 5F-C additions included; kept alphabetically sorted (test sorts the DB side).
 
 let tempDir = '';
 

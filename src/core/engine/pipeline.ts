@@ -13,34 +13,50 @@
  *      EXPIRED restriction is ignored and verification proceeds as a
  *      FRESH assessment (correctness is judged by expiresAt vs the clock,
  *      never by a cleanup task).
- *   4. Database-first DNS intelligence: the store's FRESH short-circuit is
+ *   4. EX-16 internal velocity OBSERVATION (domain): the eligible submission
+ *      is recorded into the store's 24 h-dedup observation history BEFORE
+ *      its own velocity determination (§8.13 event ordering) — short-
+ *      circuits above never record, so blocked/allowed/restricted subjects
+ *      cannot generate behavioural evidence.
+ *   5. Database-first DNS intelligence: the store's FRESH short-circuit is
  *      used as-is; the pipeline owns in-flight deduplication so concurrent
  *      verifications of the same domain share one live inspection.
- *   5. Permanent MX host/IP block checks.
- *   6. Phase-A scoring evidence: DNS hygiene, ASN classification (injected
- *      registry), lexical heuristics (pure, offline) and velocity (injected
- *      provider — consulted EXACTLY ONCE, in phase A).
- *   7. A preliminary score of 70+ is an INVESTIGATION TRIGGER, not a block:
+ *   6. EX-16 internal velocity OBSERVATION (MX-IP): recorded when (and only
+ *      when) the DNS-intelligence policy produced a valid primary routing
+ *      IP — before the MX block checks (§8.13 event ordering).
+ *   7. Permanent MX host/IP block checks.
+ *   8. Phase-A scoring evidence: DNS hygiene, ASN classification (injected
+ *      registry), lexical heuristics (pure, offline) and velocity
+ *      determinations (injected provider — consulted EXACTLY ONCE, in phase
+ *      A; the real InternalVelocityProvider is wired by the composition
+ *      root, never auto-wired here — absent ⇒ both signals `unavailable`).
+ *   9. A preliminary score of 70+ is an INVESTIGATION TRIGGER, not a block:
  *      every remaining applicable check is completed (enterprise-MX
  *      registry, then the SMTP catch-all probe unless EX-14 skipping
  *      applies — a verified enterprise MX host is never probed). Below the
  *      threshold no outbound SMTP is generated.
- *   8. The FINAL score is computed only after the applicable investigation
+ *  10. The FINAL score is computed only after the applicable investigation
  *      completes; only a final score of 70+ may create a restriction.
- *   9. Restriction decision: conservative default is the EXACT-EMAIL scope;
+ *  11. Restriction decision: conservative default is the EXACT-EMAIL scope;
  *      a DOMAIN-WIDE restriction requires at least TWO genuinely
- *      independent high-confidence evidence families. Persistence failure
- *      is reported honestly (created=false, persisted=false) — never
- *      claimed as applied.
- *  10. Audit log + domain-intelligence metadata (riskScore/classification).
+ *      independent high-confidence evidence families (the two velocity
+ *      signals are ONE family — they cannot corroborate each other).
+ *      Persistence failure is reported honestly (created=false,
+ *      persisted=false) — never claimed as applied.
+ *  12. Audit log + domain-intelligence metadata (riskScore/classification).
  *
  * PERMANENT LISTS ARE NEVER MUTATED here: this pipeline creates temporary
  * restrictions only, never auto-bans, never allowlist/blocklist writes.
- * Velocity detection itself is NOT implemented (EX-16 open): absent
- * providers simply contribute `unavailable` (zero points). Phase-A
- * (pre-trigger) non-velocity evidence caps at 45 < 70 (the +20 catch-all
- * is phase-B-gated behind the trigger), so restrictions cannot trigger
- * in normal operation until velocity evidence lands — this phase
+ * Velocity observation recording is implemented (Phase 5F-C, EX-16 §8.13)
+ * and unconditional for eligible assessments; the DETERMINATIONS behind the
+ * untouched `VelocityEvidenceProvider` seam come from the injected provider
+ * (the real InternalVelocityProvider in velocity-intel.ts, wired by the
+ * composition root). Absent providers simply contribute `unavailable`
+ * (zero points) — and observations still accumulate, so wiring a provider
+ * later sees the full submission history.
+ * Phase-A (pre-trigger) non-velocity evidence caps at 45 < 70 (the +20
+ * catch-all is phase-B-gated behind the trigger), so restrictions cannot
+ * trigger in normal operation until velocity evidence lands — this phase
  * is the scoring/investigation/restriction ENGINE, not yet an
  * end-to-end operational blocker.
  *
@@ -505,10 +521,32 @@ export class VerificationPipeline {
       return outcome;
     }
 
+    /* ---- EX-16 internal velocity: domain submission observation ---- */
+    /* The first eligible submission is recorded BEFORE its own velocity
+     * determination (§8.13 event ordering), so the current submission
+     * contributes to the window it is being assessed against. Recording is
+     * unconditional here: permanent blocks, allowlisted domains, invalid
+     * input and active-restriction subjects never reach this line (their
+     * short-circuits above return first), so rejected repeat traffic cannot
+     * generate velocity evidence. Failures are diagnosed, never fatal, and
+     * never fabricate evidence (§8.13 item I). */
+    this.recordDomainVelocitySubmission(normalizedEmail, rootDomain, nowMs());
+
     /* ---- Database-first DNS intelligence --------------------------- */
     const inspection = await this.loadInspection(rootDomain, nowMs());
     const dnsEvidence: DnsRiskEvidence = inspection.dns;
     const infrastructureSnapshot = inspection.infrastructure;
+
+    /* ---- EX-16 internal velocity: MX-IP submission observation ----- */
+    /* Recorded only when the DNS-intelligence policy produced a valid
+     * primary routing IP (A-fallback semantics preserved upstream — no IP,
+     * no observation). Placed before the MX block checks per §8.13 event
+     * ordering: the observation is a fact about the submission, recorded
+     * even when the assessment is subsequently blocked by infrastructure
+     * rules; failures are diagnosed, never fatal. */
+    if (infrastructureSnapshot.primaryMxIp !== null) {
+      this.recordMxIpVelocitySubmission(normalizedEmail, rootDomain, infrastructureSnapshot.primaryMxIp, nowMs());
+    }
 
     /* ---- Permanent MX host/IP blocks ------------------------------- */
     if (infrastructureSnapshot.primaryMxHost !== null && this.store.isBlockedMxHost(infrastructureSnapshot.primaryMxHost)) {
@@ -788,6 +826,40 @@ export class VerificationPipeline {
    * points, never suspicion). Domain velocity remains measurable (keyed
    * on the domain, independent of DNS); no EX-16 algorithms live here.
    */
+  /**
+   * EX-16 domain velocity: records the verification submission as a
+   * domain-observation event in the store (24 h sliding dedup and distinct
+   * identity are the store's guarantees — §8.13). Recording is part of the
+   * observation pipeline, not the evidence pipeline: it happens for every
+   * eligible assessment even when no velocity provider is wired, because
+   * behavioural history must accumulate regardless of whether determinations
+   * are consumed. A recording failure is diagnosed and swallowed — it must
+   * never fail verification, never create evidence by itself, and never be
+   * reported as a successfully recorded event.
+   */
+  private recordDomainVelocitySubmission(normalizedEmail: string, rootDomain: string, observedAt: number): void {
+    try {
+      this.store.recordDomainVelocityObservation({ subject: normalizedEmail, domain: rootDomain, observedAt });
+    } catch (error) {
+      this.diagnostics(`domain velocity observation recording failed: ${diagnosticMessage(error)}`);
+    }
+  }
+
+  /**
+   * EX-16 MX-IP velocity: records the verification submission against the
+   * primary routing IP the DNS-intelligence policy already resolved. The
+   * caller guarantees a non-null IP (canonicalization and hostname/zone
+   * rejection are the store's guarantees — §8.13). Same failure semantics
+   * as {@link recordDomainVelocitySubmission}.
+   */
+  private recordMxIpVelocitySubmission(normalizedEmail: string, rootDomain: string, primaryMxIp: string, observedAt: number): void {
+    try {
+      this.store.recordMxIpVelocityObservation({ subject: normalizedEmail, domain: rootDomain, ip: primaryMxIp, observedAt });
+    } catch (error) {
+      this.diagnostics(`MX-IP velocity observation recording failed: ${diagnosticMessage(error)}`);
+    }
+  }
+
   private async loadVelocityEvidence(domain: string, primaryMxIp: string | null): Promise<VelocityRiskEvidence> {
     if (this.velocityProvider === null) {
       return { domainSpike: 'unavailable', mxIpSpike: 'unavailable' };
