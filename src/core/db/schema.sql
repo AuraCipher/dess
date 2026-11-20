@@ -342,3 +342,67 @@ CREATE INDEX IF NOT EXISTS idx_source_evidence_hostname
 -- Current-view scans per source (withdrawal diffing, evidence consumers).
 CREATE INDEX IF NOT EXISTS idx_source_evidence_source_current
     ON source_domain_evidence(source_id, present_in_current);
+
+-- 13. DESS-owned candidate-domain assessments (Phase 6C; policy:
+--     DESS_DECISIONS.md §8.18 and the assessment model in
+--     DESS_INTELLIGENCE_SOURCES.md §10). EVIDENCE ONLY: one row records what
+--     DESS's OWN infrastructure components observed about a source-listed
+--     candidate. It NEVER blocks, allows, restricts, scores, classifies or
+--     changes a verification result; classification_state is structurally
+--     NOT_CLASSIFIED. Imported source claims remain in
+--     source_domain_evidence — this table stores DESS-owned observations plus
+--     references to the source snapshots/claims that caused selection.
+--     No cleartext email address is stored. All DESS timestamps are Unix
+--     MILLISECONDS; source-provided timestamps stay in their RAW units inside
+--     source_refs. Assessments are append-only history: a reassessment inserts
+--     a NEW row and never rewrites an earlier one.
+CREATE TABLE IF NOT EXISTS domain_assessments (
+    assessment_id          TEXT PRIMARY KEY,
+    canonical_hostname     TEXT NOT NULL,
+    registrable_domain     TEXT NOT NULL,
+    source_ids             TEXT NOT NULL,           -- JSON string[]: contributing source identities
+    source_snapshot_ids    TEXT NOT NULL,           -- JSON string[]: snapshots that led to selection
+    source_refs            TEXT NOT NULL,           -- JSON array: per-source claim provenance + lineage
+    lineage_state          TEXT NOT NULL CHECK (lineage_state IN ('INDEPENDENT','SHARED_LINEAGE','POTENTIAL_CORRELATION','UNKNOWN')),
+    created_at             INTEGER NOT NULL,        -- assessment start (Unix ms)
+    completed_at           INTEGER,                 -- assessment completion (Unix ms); NULL = not completed
+    success                INTEGER NOT NULL CHECK (success IN (0,1)),
+    dns_status             TEXT NOT NULL CHECK (dns_status IN ('ok','degraded','unavailable')),
+    has_mx                 INTEGER,                 -- 1/0/NULL (NULL = indeterminate, never "absent")
+    null_mx                INTEGER,                 -- 1/0/NULL (RFC 7508; NULL = indeterminate)
+    used_a_fallback        INTEGER NOT NULL DEFAULT 0 CHECK (used_a_fallback IN (0,1)),
+    primary_mx_host        TEXT,
+    primary_mx_ip          TEXT,
+    has_spf                INTEGER,                 -- 1/0/NULL tri-state
+    has_dmarc              INTEGER,                 -- 1/0/NULL tri-state
+    mx_hosts               TEXT,                    -- JSON string[] (bounded)
+    a_record_ips           TEXT,                    -- JSON string[] (bounded)
+    asn_database_available INTEGER NOT NULL DEFAULT 0 CHECK (asn_database_available IN (0,1)),
+    asn_number             INTEGER,
+    asn_org                TEXT,
+    asn_database_build_epoch INTEGER,
+    smtp_opt_in            INTEGER NOT NULL DEFAULT 0 CHECK (smtp_opt_in IN (0,1)),
+    smtp_attempted         INTEGER NOT NULL DEFAULT 0 CHECK (smtp_attempted IN (0,1)),
+    smtp_status            TEXT,                    -- SmtpProbeStatus | NULL
+    smtp_reason            TEXT,
+    smtp_code              INTEGER,
+    smtp_reply             TEXT,
+    smtp_error_code        TEXT,
+    smtp_duration_ms       INTEGER,
+    smtp_catch_all         INTEGER,                 -- 1/0/NULL tri-state
+    outcomes               TEXT NOT NULL,           -- JSON AssessmentOutcome[]
+    component_errors       TEXT NOT NULL DEFAULT '[]', -- JSON string[] (sanitized, bounded)
+    policy_version         TEXT NOT NULL,
+    implementation_version TEXT NOT NULL,
+    classification_state   TEXT NOT NULL DEFAULT 'NOT_CLASSIFIED' CHECK (classification_state = 'NOT_CLASSIFIED'),
+    failure_code           TEXT,
+    failure_message        TEXT,
+    CHECK (completed_at IS NULL OR completed_at >= created_at)
+);
+
+-- Latest/history lookups per exact hostname (never a parent-domain collapse).
+CREATE INDEX IF NOT EXISTS idx_domain_assessments_hostname_time
+    ON domain_assessments(canonical_hostname, created_at DESC);
+-- Batch/status scans in assessment order.
+CREATE INDEX IF NOT EXISTS idx_domain_assessments_created_at
+    ON domain_assessments(created_at DESC);

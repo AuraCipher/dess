@@ -437,3 +437,120 @@ Network safety: Node built-ins, HTTPS only, fixed allowlisted registry URLs (no 
 - FakeFilter remains the only per-host temporal provenance; Source C is supporting-only and historical-drift-prone. Do not read two feed presences as independent confirmation.
 - The subsystem does not decide disposability, does not alter the 70-point threshold, weights, restriction durations or EX-16 windows, and does not populate permanent blocklists/allowlists.
 - Classification and any enforcement use require a separate operator-approved decision (OD-02/OD-03 and a DESS-owned verification step); this phase does not grant it.
+
+## 10. Phase 6C — DESS-owned candidate-domain assessment model (2026-11-20)
+
+Phase 6C adds an **evidence-only** observer for domains already listed in the latest valid activated snapshots of `DESS-SRC-002` and/or `DESS-SRC-003`. It records what DESS itself can observe about a candidate's current mail infrastructure — DNS/MX/ASN facts and, only when explicitly enabled, one SMTP catch-all probe — and stores each observation as a separate, append-only assessment. It does **not** classify a domain, does not prove disposability, and never writes an enforcement structure. The implementation is documented in `DESS_DECISIONS.md` §8.18.
+
+### 10.1 Boundary and non-goals
+
+The assessment subsystem (`src/core/verify/`, `npm run verify:intel`) is independent of:
+
+- permanent blocklists (`blocked_domains`), allowlists (`allowed_domains`) and MX blocklists;
+- MX/A/SPF/DMARC intelligence and ASN registries;
+- temporary restrictions and velocity observations;
+- verification logs, risk scoring, verification outcomes and the §8.12 `disposableRegistry` seam.
+
+It runs **only** when an operator invokes it explicitly with a bounded batch or one exact hostname. There is no scheduler, startup hook, background timer, verification-path integration, HTTP API or dashboard. A dry-run performs no DNS, no SMTP and no persistence.
+
+### 10.2 Candidate selection
+
+Candidates are read exclusively from the **latest validated + activated snapshot** of each selected source:
+
+- only current-view evidence (`present_in_current = 1`) qualifies — withdrawn entries are excluded from active candidates, and their history stays intact;
+- candidate identity is the **exact canonical hostname**; the PSL registrable domain is retained as metadata only and never used to widen a candidate;
+- parent and child hostnames remain separate candidates with separate claims (no inheritance, no collapse, no wildcard behavior);
+- overlap between the two feeds is grouped on the exact hostname while preserving **every** contributing source claim;
+- each preserved source reference carries source ID/name, role, qualification, snapshot ID and DESS retrieval time, artifact SHA-256, RAW source first/last-seen values, and the typed lineage state;
+- the row-level lineage state is the conservative **weakest** state across the contributing references;
+- selection is deterministic and bounded (default 25, maximum 500). Truncation is reported explicitly; no candidate is silently dropped. A dry-run previews the selection without any network or storage side effect.
+
+Evidence rows that do not match the active snapshot are counted as inconsistent and excluded rather than guessed at.
+
+### 10.3 Assessment vocabulary (additive, never a classification)
+
+Outcomes are an **additive** set; several may coexist on one assessment:
+
+| Outcome | Meaning |
+|---|---|
+| `MAIL_INFRASTRUCTURE_PRESENT` | Definitive MX records exist, or the domain is probeable through its A record (RFC 5321 implicit MX). Both are the **same** mail-infrastructure family. |
+| `NO_CURRENT_MAIL_INFRASTRUCTURE` | MX and A were both definitively observed absent on the assessed exact hostname. |
+| `NULL_MX` | RFC 7508 Null MX is published — the domain explicitly accepts no mail. |
+| `DNS_UNAVAILABLE` | No definitive DNS information was obtained (resolver failure/timeout). Never read as absence. |
+| `PARTIALLY_OBSERVED` | Some stages were definitive and at least one was indeterminate. Definitive facts are kept; the gap is explicit. |
+| `SMTP_CATCH_ALL_CONFIRMED` | An opted-in probe received a 2xx for one random recipient. Supporting evidence only. |
+| `SMTP_NOT_CONFIRMED` | An opted-in probe definitively rejected the random recipient, or the server did not behave as a catch-all. |
+| `SMTP_UNAVAILABLE` | SMTP was opted in but no usable determination was obtained (timeout, connection failure, breaker, missing MX, etc.). |
+| `ASSESSMENT_FAILED` | An unexpected component/persistence failure prevented an honest completed observation. |
+
+There is **no `isDisposable` field** and no numeric confidence. No outcome, alone or combined, equals `CONFIRMED_DISPOSABLE`; that category remains reachable only through the explicit, operator-supplied §8.12 registry seam, which is unconfigured.
+
+### 10.4 DNS / MX / ASN semantics
+
+The assessment consumes the existing `DnsIntel` engine — the same resolver, deadline, six-way query classification, MX normalization, Null MX handling, implicit-MX fallback, SPF/DMARC marker detection and offline MaxMind ASN lookup used by verification. No second DNS implementation exists.
+
+- Missing, definitively absent, resolver-failure and unavailable are **distinct** states; a timeout is never converted into "no records".
+- An `unavailable` DNS result is a *completed* assessment (successful observation of unavailable evidence), not a failed run.
+- SPF/DMARC presence is recorded as DNS-derived evidence in the **same** infrastructure family; DNS-derived properties never count as independent corroboration families.
+- ASN data comes only from the existing optional `GeoLite2-ASN.mmdb` integration. A missing/corrupt database yields `asnDatabaseAvailable=false` with null ASN values — no invented numbers, organizations or risk registry, and no automatic "bad ASN" interpretation.
+
+### 10.5 Optional SMTP probing
+
+SMTP is **disabled by default**. It is enabled only when the operator passes both `--smtp-probe` and a valid `--helo <fqdn>`; an invalid or missing HELO is a usage error before any observation. The subsystem then uses the existing `SmtpProber` with its existing safeguards:
+
+- fixed port 25 in production;
+- exactly one random `dess_probe_*` recipient at the registrable domain of the assessed host;
+- no submitted/user email address, no DATA/BDAT, no AUTH, no delivery, no recipient retries;
+- existing timeouts, circuit breaker and reply sanitization;
+- the probe target is only `{domain: registrableDomain, primaryMxHost}`.
+
+Catch-all evidence is **tri-state** (`true | false | unavailable`). `SMTP_UNAVAILABLE` and an indeterminate catch-all state are never treated as rejection. A confirmed catch-all is supporting evidence only and never independently establishes disposability.
+
+### 10.6 Provenance model
+
+Three kinds of information remain distinguishable in every stored assessment:
+
+1. **Imported source claim** — source identity, role, qualification, snapshot ID, DESS retrieval time, artifact hash, RAW source timestamps and lineage state, preserved per contributing source reference.
+2. **DESS observation** — what DESS's DNS/ASN/SMTP components actually observed, with DESS `created_at`/`completed_at` timestamps (epoch milliseconds) and explicit component errors.
+3. **DESS interpretation** — the additive outcome codes and the operational freshness indicator.
+
+RAW source timestamps stay in their source units (FakeFilter epochs remain seconds) and are never rewritten into DESS milliseconds. Two feeds present for one hostname are never counted as independent confirmations; feed presence is not a confidence score. DNS-derived properties are one evidence family, not several.
+
+### 10.7 Persistence and freshness
+
+`domain_assessments` is an append-only table, separate from source evidence:
+
+- one row per assessment, with a unique assessment ID, exact hostname, registrable-domain metadata, source IDs/snapshot IDs and per-source references, created/completed times, DNS status, MX/Null-MX/fallback facts, routing host and IP, SPF/DMARC, ASN availability/number/organization/database build epoch, SMTP opt-in/attempt/status/reason/code/reply/error/duration, tri-state catch-all, outcomes, sanitized component errors, policy version, implementation version, success flag, and sanitized failure code/message;
+- a structural `classification_state TEXT NOT NULL DEFAULT 'NOT_CLASSIFIED' CHECK (classification_state = 'NOT_CLASSIFIED')` column makes persisted classification impossible in this phase;
+- reassessment inserts a new row; history is never rewritten or deleted, and prior successful observations survive a later failure;
+- no cleartext email address is stored; no velocity observation is written; imported source evidence is never mutated.
+
+**Freshness is operational only** (default 24 h window): `FRESH` (latest successful completion ≤ 24 h), `STALE` (older), `NEVER_ASSESSED` (no assessment for the exact hostname), and `FAILED` (the latest attempt failed while prior successes remain visible). No freshness value blocks, allows, scores or classifies anything.
+
+### 10.8 Operator CLI
+
+```
+npm run verify:intel -- [--source fakefilter|sourcec|all] [--domain <exact-hostname>]
+                        [--limit N] [--dry-run] [--smtp-probe --helo <fqdn>]
+                        [--status] [--json]
+```
+
+- explicit operator execution only; bounded batch (default 25, max 500) with bounded concurrency (default 4, max 8);
+- `--domain` assesses one exact listed hostname and cannot be combined with `--limit`;
+- `--dry-run` previews selection only — no DNS, no SMTP, no persistence;
+- `--smtp-probe` requires `--helo`, and `--helo` is invalid without `--smtp-probe`;
+- `--status` prints the operational freshness summary (or one hostname's status) and performs no network work;
+- exit codes: `0` requested work completed, `1` at least one assessment failed or no candidate was selected for an actual run, `2` usage error;
+- JSON output is available with `--json`. There is no public API surface.
+
+### 10.9 Why this evidence does not prove disposability
+
+Infrastructure observation answers "what mail behavior is visible now", not "is this domain a disposable-email provider". Legitimate services can publish MX records and catch-all behavior; a disposable service can be temporarily unreachable; DNS resolver failures and SMTP policies change over time. Infrastructure facts are therefore **DESS-owned evidence supporting a future reviewed decision**, never a substitute for it. Permanent automatic classification remains **DISABLED**, OD-02/OD-03 remain **OPEN**, and no permanent blocklist, allowlist, restriction, score or verification outcome is changed by any assessment.
+
+### 10.10 Residual limitations
+
+- An assessment describes one observation window; it is not a historical trend and is not revisited automatically.
+- DNS and ASN visibility depend on the operator's resolver and the optional, operator-supplied MaxMind database.
+- SMTP probing can be blocked, greylisted or silently dropped; uncertainty is preserved rather than resolved by guessing.
+- Feed provenance is only as good as the snapshots that were activated; imported claims and DESS observations are deliberately not merged into a single truth.
+- Withdrawn entries are excluded from active candidate selection in this phase; historical reassessment of withdrawn rows is not exposed through the CLI.

@@ -24,6 +24,7 @@
     "download:asn": "tsx scripts/fetch-asn.ts",
     "seed:mx": "tsx scripts/seed-mx-intel.ts",
     "sync:intel": "tsx scripts/sync-intelligence.ts",
+    "verify:intel": "tsx scripts/verify-intelligence.ts",
     "test": "vitest run"
   },
   "dependencies": {

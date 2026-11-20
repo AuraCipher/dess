@@ -364,6 +364,7 @@ describe('Phase 5F-D — persistence and restart (§8.14)', () => {
           'blocked_domains',
           'blocked_mx_hosts',
           'blocked_mx_ips',
+          'domain_assessments',
           'domain_intelligence',
           'intelligence_source_syncs',
           'intelligence_sources',

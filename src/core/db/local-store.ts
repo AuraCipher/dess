@@ -1337,6 +1337,430 @@ export interface SourceFreshnessQueryOptions {
   freshnessWindowMs?: number;
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 6C: DESS-owned candidate-domain assessments (§8.18)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Assessment outcome vocabulary (directive §5). These are ADDITIVE facts,
+ * not mutually exclusive: a domain can have functioning mail infrastructure
+ * AND a confirmed SMTP catch-all. NONE of them means CONFIRMED_DISPOSABLE
+ * and none is a classification or enforcement decision.
+ */
+export type DomainAssessmentOutcome =
+  | 'MAIL_INFRASTRUCTURE_PRESENT'
+  | 'NO_CURRENT_MAIL_INFRASTRUCTURE'
+  | 'NULL_MX'
+  | 'DNS_UNAVAILABLE'
+  | 'PARTIALLY_OBSERVED'
+  | 'SMTP_CATCH_ALL_CONFIRMED'
+  | 'SMTP_NOT_CONFIRMED'
+  | 'SMTP_UNAVAILABLE'
+  | 'ASSESSMENT_FAILED';
+
+/** Structured DNS observation state (mirrors DnsInspectionStatus). */
+export type DomainAssessmentDnsStatus = 'ok' | 'degraded' | 'unavailable';
+
+/**
+ * Operational assessment freshness (directive §8). NEVER blocks/allows a
+ * user; it only tells the operator how recent the last DESS observation is.
+ */
+export type DomainAssessmentFreshnessState = 'FRESH' | 'STALE' | 'NEVER_ASSESSED' | 'FAILED';
+
+/** Documented initial assessment freshness window: 24 hours. */
+export const DEFAULT_DOMAIN_ASSESSMENT_FRESHNESS_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/** Per-source claim provenance that caused a candidate's selection. */
+export interface SourceAssessmentRef {
+  sourceId: string;
+  sourceName: string;
+  role: string;
+  qualification: string;
+  snapshotId: string;
+  /** DESS retrieval time of that snapshot (Unix ms). */
+  snapshotRetrievedAt: number;
+  artifactSha256: string | null;
+  /** RAW source units (FakeFilter epoch seconds); null when the source provides none. */
+  sourceFirstSeen: number | null;
+  /** RAW source units; null when the source provides none. */
+  sourceLastSeen: number | null;
+  lineageState: EvidenceLineageState;
+}
+
+/** One persisted DESS-owned assessment (append-only history). */
+export interface DomainAssessmentRecord {
+  assessmentId: string;
+  canonicalHostname: string;
+  registrableDomain: string;
+  /** Contributing source identities (JSON string[]). */
+  sourceIds: string[];
+  /** Source snapshots that led to selection (JSON string[]). */
+  sourceSnapshotIds: string[];
+  sourceRefs: SourceAssessmentRef[];
+  /** Conservative weakest lineage state across the contributing sources. */
+  lineageState: EvidenceLineageState;
+  /** Assessment start (Unix ms). */
+  createdAt: number;
+  /** Assessment completion (Unix ms); null when not completed. */
+  completedAt: number | null;
+  /** true only when the configured observation process completed without an unexpected component failure. */
+  success: boolean;
+  dnsStatus: DomainAssessmentDnsStatus;
+  hasMx: boolean | null;
+  nullMx: boolean | null;
+  usedARecordFallback: boolean;
+  primaryMxHost: string | null;
+  primaryMxIp: string | null;
+  hasSpf: boolean | null;
+  hasDmarc: boolean | null;
+  mxHosts: string[];
+  aRecordIps: string[];
+  asnDatabaseAvailable: boolean;
+  asnNumber: number | null;
+  asnOrg: string | null;
+  asnDatabaseBuildEpoch: number | null;
+  smtpOptIn: boolean;
+  smtpAttempted: boolean;
+  smtpStatus: string | null;
+  smtpReason: string | null;
+  smtpCode: number | null;
+  smtpReply: string | null;
+  smtpErrorCode: string | null;
+  smtpDurationMs: number | null;
+  /** Tri-state catch-all evidence: true = accepted, false = rejected, null = no usable evidence. */
+  smtpCatchAll: boolean | null;
+  outcomes: DomainAssessmentOutcome[];
+  componentErrors: string[];
+  policyVersion: string;
+  implementationVersion: string;
+  /** Structurally always NOT_CLASSIFIED (schema CHECK enforces the literal). */
+  classificationState: 'NOT_CLASSIFIED';
+  failureCode: string | null;
+  failureMessage: string | null;
+}
+
+/** Freshness of the latest assessment for one exact hostname. */
+export interface DomainAssessmentFreshness {
+  hostname: string;
+  state: DomainAssessmentFreshnessState;
+  /** Unix ms of the most recent assessment attempt (null when never attempted). */
+  lastAttemptedAt: number | null;
+  /** Unix ms of the most recent attempt's completion (null when never completed). */
+  lastCompletedAt: number | null;
+  lastAssessmentId: string | null;
+  lastAssessmentSuccess: boolean | null;
+  /** Most recent SUCCESSFUL assessment (retained when the latest attempt failed). */
+  lastSuccessfulAssessmentId: string | null;
+  lastSuccessfulCompletedAt: number | null;
+  /** true when the latest attempt failed (prior successful history may remain). */
+  lastAttemptFailed: boolean;
+  /** Age of the last successful assessment (null when none exists). */
+  lastGoodAgeMs: number | null;
+}
+
+export interface DomainAssessmentQueryOptions {
+  /** Clock override (Unix ms); default Date.now(). */
+  nowMs?: number;
+  /** Freshness window override (ms); default DEFAULT_DOMAIN_ASSESSMENT_FRESHNESS_WINDOW_MS. */
+  freshnessWindowMs?: number;
+}
+
+/** Aggregate assessment freshness over every assessed hostname. */
+export interface DomainAssessmentStatusSummary {
+  nowMs: number;
+  windowMs: number;
+  totalAssessments: number;
+  successfulAssessments: number;
+  failedAssessments: number;
+  assessedHostnames: number;
+  fresh: number;
+  stale: number;
+  failed: number;
+}
+
+/* Raw row shape (snake_case mirrors schema.sql columns). */
+interface DomainAssessmentRow {
+  assessment_id: string;
+  canonical_hostname: string;
+  registrable_domain: string;
+  source_ids: string;
+  source_snapshot_ids: string;
+  source_refs: string;
+  lineage_state: string;
+  created_at: number;
+  completed_at: number | null;
+  success: number;
+  dns_status: string;
+  has_mx: number | null;
+  null_mx: number | null;
+  used_a_fallback: number;
+  primary_mx_host: string | null;
+  primary_mx_ip: string | null;
+  has_spf: number | null;
+  has_dmarc: number | null;
+  mx_hosts: string | null;
+  a_record_ips: string | null;
+  asn_database_available: number;
+  asn_number: number | null;
+  asn_org: string | null;
+  asn_database_build_epoch: number | null;
+  smtp_opt_in: number;
+  smtp_attempted: number;
+  smtp_status: string | null;
+  smtp_reason: string | null;
+  smtp_code: number | null;
+  smtp_reply: string | null;
+  smtp_error_code: string | null;
+  smtp_duration_ms: number | null;
+  smtp_catch_all: number | null;
+  outcomes: string;
+  component_errors: string;
+  policy_version: string;
+  implementation_version: string;
+  classification_state: string;
+  failure_code: string | null;
+  failure_message: string | null;
+}
+
+const ASSESSMENT_OUTCOMES: ReadonlySet<string> = new Set<DomainAssessmentOutcome>([
+  'MAIL_INFRASTRUCTURE_PRESENT',
+  'NO_CURRENT_MAIL_INFRASTRUCTURE',
+  'NULL_MX',
+  'DNS_UNAVAILABLE',
+  'PARTIALLY_OBSERVED',
+  'SMTP_CATCH_ALL_CONFIRMED',
+  'SMTP_NOT_CONFIRMED',
+  'SMTP_UNAVAILABLE',
+  'ASSESSMENT_FAILED',
+]);
+const ASSESSMENT_DNS_STATUSES: ReadonlySet<string> = new Set<DomainAssessmentDnsStatus>(['ok', 'degraded', 'unavailable']);
+
+function requireAssessmentOutcome(value: string): DomainAssessmentOutcome {
+  if (!ASSESSMENT_OUTCOMES.has(value)) {
+    throw new Error(`[DESS] assessment outcome "${value}" is not a known outcome code`);
+  }
+  return value as DomainAssessmentOutcome;
+}
+
+function requireAssessmentDnsStatus(value: string): DomainAssessmentDnsStatus {
+  if (!ASSESSMENT_DNS_STATUSES.has(value)) {
+    throw new Error(`[DESS] assessment dns_status "${value}" is not a known state`);
+  }
+  return value as DomainAssessmentDnsStatus;
+}
+
+function parseAssessmentOutcomes(value: string): DomainAssessmentOutcome[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error('[DESS] stored assessment outcomes are not valid JSON');
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('[DESS] stored assessment outcomes must be a non-empty array');
+  }
+  return parsed.map((entry) => {
+    if (typeof entry !== 'string') throw new Error('[DESS] stored assessment outcome is not a string');
+    return requireAssessmentOutcome(entry);
+  });
+}
+
+function parseAssessmentComponentErrors(value: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error('[DESS] stored assessment component_errors are not valid JSON');
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('[DESS] stored assessment component_errors must be an array');
+  }
+  return parsed.map((entry) => {
+    if (typeof entry !== 'string' || entry.length === 0) {
+      throw new Error('[DESS] stored assessment component error must be a non-empty string');
+    }
+    return entry;
+  });
+}
+
+function parseSourceAssessmentRefs(value: string): SourceAssessmentRef[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error('[DESS] stored assessment source_refs are not valid JSON');
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    throw new Error('[DESS] stored assessment source_refs must be a non-empty array');
+  }
+  return parsed.map((entry) => {
+    if (entry === null || typeof entry !== 'object') {
+      throw new Error('[DESS] stored assessment source_ref must be an object');
+    }
+    const record = entry as Record<string, unknown>;
+    for (const key of ['sourceId', 'sourceName', 'role', 'qualification', 'snapshotId'] as const) {
+      if (typeof record[key] !== 'string' || (record[key] as string).length === 0) {
+        throw new Error(`[DESS] stored assessment source_ref ${key} must be a non-empty string`);
+      }
+    }
+    if (!Number.isSafeInteger(record.snapshotRetrievedAt) || (record.snapshotRetrievedAt as number) < 0) {
+      throw new Error('[DESS] stored assessment source_ref snapshotRetrievedAt must be a non-negative integer');
+    }
+    const lineageState = requireEvidenceLineageState(String(record.lineageState));
+    const artifactSha256 = record.artifactSha256 == null ? null : String(record.artifactSha256);
+    if (artifactSha256 !== null && !/^[0-9a-f]{64}$/.test(artifactSha256)) {
+      throw new Error('[DESS] stored assessment source_ref artifactSha256 must be lowercase 64-character hex');
+    }
+    const sourceFirstSeen = record.sourceFirstSeen == null ? null : Number(record.sourceFirstSeen);
+    const sourceLastSeen = record.sourceLastSeen == null ? null : Number(record.sourceLastSeen);
+    if (sourceFirstSeen !== null && !Number.isSafeInteger(sourceFirstSeen)) {
+      throw new Error('[DESS] stored assessment source_ref sourceFirstSeen must be an integer or null');
+    }
+    if (sourceLastSeen !== null && !Number.isSafeInteger(sourceLastSeen)) {
+      throw new Error('[DESS] stored assessment source_ref sourceLastSeen must be an integer or null');
+    }
+    return {
+      sourceId: record.sourceId as string,
+      sourceName: record.sourceName as string,
+      role: record.role as string,
+      qualification: record.qualification as string,
+      snapshotId: record.snapshotId as string,
+      snapshotRetrievedAt: record.snapshotRetrievedAt as number,
+      artifactSha256,
+      sourceFirstSeen,
+      sourceLastSeen,
+      lineageState,
+    };
+  });
+}
+
+function mapAssessmentRow(row: DomainAssessmentRow): DomainAssessmentRecord {
+  if (row.classification_state !== 'NOT_CLASSIFIED') {
+    throw new Error('[DESS] stored assessment classification_state must be NOT_CLASSIFIED');
+  }
+  return {
+    assessmentId: row.assessment_id,
+    canonicalHostname: row.canonical_hostname,
+    registrableDomain: row.registrable_domain,
+    sourceIds: parseJsonStringArray(row.source_ids),
+    sourceSnapshotIds: parseJsonStringArray(row.source_snapshot_ids),
+    sourceRefs: parseSourceAssessmentRefs(row.source_refs),
+    lineageState: requireEvidenceLineageState(row.lineage_state),
+    createdAt: Number(row.created_at),
+    completedAt: row.completed_at === null ? null : Number(row.completed_at),
+    success: row.success === 1,
+    dnsStatus: requireAssessmentDnsStatus(row.dns_status),
+    hasMx: row.has_mx === null ? null : row.has_mx === 1,
+    nullMx: row.null_mx === null ? null : row.null_mx === 1,
+    usedARecordFallback: row.used_a_fallback === 1,
+    primaryMxHost: row.primary_mx_host,
+    primaryMxIp: row.primary_mx_ip,
+    hasSpf: row.has_spf === null ? null : row.has_spf === 1,
+    hasDmarc: row.has_dmarc === null ? null : row.has_dmarc === 1,
+    mxHosts: row.mx_hosts === null ? [] : parseJsonStringArray(row.mx_hosts),
+    aRecordIps: row.a_record_ips === null ? [] : parseJsonStringArray(row.a_record_ips),
+    asnDatabaseAvailable: row.asn_database_available === 1,
+    asnNumber: row.asn_number === null ? null : Number(row.asn_number),
+    asnOrg: row.asn_org,
+    asnDatabaseBuildEpoch: row.asn_database_build_epoch === null ? null : Number(row.asn_database_build_epoch),
+    smtpOptIn: row.smtp_opt_in === 1,
+    smtpAttempted: row.smtp_attempted === 1,
+    smtpStatus: row.smtp_status,
+    smtpReason: row.smtp_reason,
+    smtpCode: row.smtp_code === null ? null : Number(row.smtp_code),
+    smtpReply: row.smtp_reply,
+    smtpErrorCode: row.smtp_error_code,
+    smtpDurationMs: row.smtp_duration_ms === null ? null : Number(row.smtp_duration_ms),
+    smtpCatchAll: row.smtp_catch_all === null ? null : row.smtp_catch_all === 1,
+    outcomes: parseAssessmentOutcomes(row.outcomes),
+    componentErrors: parseAssessmentComponentErrors(row.component_errors),
+    policyVersion: row.policy_version,
+    implementationVersion: row.implementation_version,
+    classificationState: 'NOT_CLASSIFIED',
+    failureCode: row.failure_code,
+    failureMessage: row.failure_message,
+  };
+}
+
+/** Non-empty unique string[] with a bounded entry count (assessment provenance). */
+function requireAssessmentStringArray(
+  value: unknown,
+  kind: string,
+  maxEntries: number,
+  maxLength: number,
+): string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TypeError(`${LOG_TAG} ${kind} must be a non-empty array of strings`);
+  }
+  if (value.length > maxEntries) {
+    throw new Error(`${LOG_TAG} ${kind} must contain at most ${maxEntries} entries`);
+  }
+  const seen = new Set<string>();
+  return value.map((entry) => {
+    const normalized = requireNonEmptyString(entry, kind, maxLength);
+    if (seen.has(normalized)) {
+      throw new Error(`${LOG_TAG} ${kind} must not contain duplicates`);
+    }
+    seen.add(normalized);
+    return normalized;
+  });
+}
+
+/** Sanitized single-line component error strings (bounded; no control characters). */
+function requireSanitizedErrorList(value: unknown, kind: string): string[] {
+  if (!Array.isArray(value)) throw new TypeError(`${LOG_TAG} ${kind} must be an array of strings`);
+  if (value.length > 16) throw new Error(`${LOG_TAG} ${kind} must contain at most 16 entries`);
+  return value.map((entry) => {
+    if (typeof entry !== 'string') throw new TypeError(`${LOG_TAG} ${kind} must contain only strings`);
+    const trimmed = entry.trim();
+    if (trimmed.length === 0) throw new Error(`${LOG_TAG} ${kind} entries must be non-empty`);
+    if (trimmed.length > 512) throw new Error(`${LOG_TAG} ${kind} entries must not exceed 512 characters`);
+    if (/[\r\n]/.test(trimmed)) throw new Error(`${LOG_TAG} ${kind} entries must be single-line sanitized strings`);
+    return trimmed;
+  });
+}
+
+function requireNullableAssessmentString(value: unknown, kind: string, maxLength: number): string | null {
+  if (value === null || value === undefined) return null;
+  return requireNonEmptyString(value, kind, maxLength);
+}
+
+function requireNullableHostname(value: unknown, kind: string): string | null {
+  if (value === null || value === undefined) return null;
+  return requireHostname(value as string, kind);
+}
+
+function requireNullableIp(value: unknown, kind: string): string | null {
+  if (value === null || value === undefined) return null;
+  return requireIp(value as string, kind);
+}
+
+function requireNullableNonNegativeInteger(value: unknown, kind: string): number | null {
+  if (value === null || value === undefined) return null;
+  return requireNonNegativeInteger(value, kind);
+}
+
+/** Non-empty outcome list; duplicates are rejected so the code set stays explicit. */
+function requireAssessmentOutcomeList(value: unknown): DomainAssessmentOutcome[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TypeError(`${LOG_TAG} outcomes must be a non-empty array`);
+  }
+  if (value.length > 16) throw new Error(`${LOG_TAG} outcomes must contain at most 16 entries`);
+  const seen = new Set<DomainAssessmentOutcome>();
+  return value.map((entry) => {
+    if (typeof entry !== 'string') throw new TypeError(`${LOG_TAG} outcomes must contain only strings`);
+    const outcome = requireAssessmentOutcome(entry);
+    if (seen.has(outcome)) throw new Error(`${LOG_TAG} outcomes must not contain duplicates`);
+    seen.add(outcome);
+    return outcome;
+  });
+}
+
+/** Tri-state boolean → SQLite 1/0/NULL (never flattens unknown into false). */
+function triStateToDb(value: boolean | null): number | null {
+  return value === null ? null : value ? 1 : 0;
+}
+
 /* Raw row shapes (snake_case mirrors schema.sql columns). */
 interface SourceSnapshotRow {
   snapshot_id: string;
@@ -1568,6 +1992,16 @@ export class LocalStore {
   private stmtCountCurrentSourceEvidence!: Database.Statement;
   private stmtSelectSourceEvidenceByHostname!: Database.Statement;
   private stmtSelectCurrentSourceEvidence!: Database.Statement;
+
+  /* Phase 6C: DESS-owned candidate-domain assessments (§8.18). */
+  private stmtInsertDomainAssessment!: Database.Statement;
+  private stmtSelectDomainAssessment!: Database.Statement;
+  private stmtListDomainAssessmentsByHostname!: Database.Statement;
+  private stmtSelectLatestDomainAssessment!: Database.Statement;
+  private stmtSelectLatestSuccessfulDomainAssessment!: Database.Statement;
+  private stmtCountDomainAssessments!: Database.Statement;
+  private stmtCountSuccessfulDomainAssessments!: Database.Statement;
+  private stmtListAssessedHostnames!: Database.Statement;
 
   constructor(options: LocalStoreOptions = {}) {
     const opts = {
@@ -3510,6 +3944,266 @@ export class LocalStore {
     return rows.map(mapEvidenceRow);
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Phase 6C: DESS-owned assessment persistence (§8.18)                 */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Appends ONE terminal DESS-owned assessment. Append-only by design: a
+   * reassessment inserts a new row with a new assessmentId and NEVER rewrites
+   * history. This method touches ONLY domain_assessments — it cannot mutate
+   * source evidence, blocklists, allowlists, restrictions, scoring or
+   * verification outcomes.
+   */
+  public recordDomainAssessment(input: DomainAssessmentRecord): void {
+    this.assertOpen();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} assessment must be an object`);
+    }
+    const assessmentId = requireNonEmptyString(input.assessmentId, 'assessmentId', 128);
+    const canonicalHostname = requireHostname(input.canonicalHostname, 'canonicalHostname');
+    const registrableDomain = requireHostname(input.registrableDomain, 'registrableDomain');
+    const sourceIds = requireAssessmentStringArray(input.sourceIds, 'sourceIds', 16, 128);
+    const sourceSnapshotIds = requireAssessmentStringArray(input.sourceSnapshotIds, 'sourceSnapshotIds', 16, 128);
+    if (!Array.isArray(input.sourceRefs) || input.sourceRefs.length === 0) {
+      throw new TypeError(`${LOG_TAG} sourceRefs must be a non-empty array`);
+    }
+    if (input.sourceRefs.length > 16) {
+      throw new Error(`${LOG_TAG} sourceRefs must contain at most 16 entries`);
+    }
+    const sourceRefs = parseSourceAssessmentRefs(JSON.stringify(input.sourceRefs));
+    const lineageState = requireEvidenceLineageState(input.lineageState);
+    const createdAt = requireNonNegativeInteger(input.createdAt, 'createdAt');
+    const completedAt = requireNonNegativeInteger(input.completedAt, 'completedAt');
+    if (completedAt < createdAt) {
+      throw new Error(`${LOG_TAG} completedAt must not precede createdAt`);
+    }
+    const success = requireStrictBoolean(input.success, 'success');
+    const dnsStatus = requireAssessmentDnsStatus(input.dnsStatus);
+    const hasMx = requireTriState(input.hasMx, 'hasMx');
+    const nullMx = requireTriState(input.nullMx, 'nullMx');
+    const usedARecordFallback = requireStrictBoolean(input.usedARecordFallback, 'usedARecordFallback');
+    const primaryMxHost = requireNullableHostname(input.primaryMxHost, 'primaryMxHost');
+    const primaryMxIp = requireNullableIp(input.primaryMxIp, 'primaryMxIp');
+    const hasSpf = requireTriState(input.hasSpf, 'hasSpf');
+    const hasDmarc = requireTriState(input.hasDmarc, 'hasDmarc');
+    const mxHosts = requireHostnameList(input.mxHosts, 'mxHosts');
+    const aRecordIps = requireIpList(input.aRecordIps, 'aRecordIps');
+    const asnDatabaseAvailable = requireStrictBoolean(input.asnDatabaseAvailable, 'asnDatabaseAvailable');
+    const asnNumber = requireNullableNonNegativeInteger(input.asnNumber, 'asnNumber');
+    const asnOrg = requireNullableAssessmentString(input.asnOrg, 'asnOrg', 256);
+    const asnDatabaseBuildEpoch = requireNullableNonNegativeInteger(
+      input.asnDatabaseBuildEpoch,
+      'asnDatabaseBuildEpoch',
+    );
+    const smtpOptIn = requireStrictBoolean(input.smtpOptIn, 'smtpOptIn');
+    const smtpAttempted = requireStrictBoolean(input.smtpAttempted, 'smtpAttempted');
+    const smtpStatus = requireNullableAssessmentString(input.smtpStatus, 'smtpStatus', 64);
+    const smtpReason = requireNullableAssessmentString(input.smtpReason, 'smtpReason', 128);
+    const smtpCode = requireNullableNonNegativeInteger(input.smtpCode, 'smtpCode');
+    const smtpReply = requireNullableAssessmentString(input.smtpReply, 'smtpReply', 512);
+    const smtpErrorCode = requireNullableAssessmentString(input.smtpErrorCode, 'smtpErrorCode', 64);
+    const smtpDurationMs = requireNullableNonNegativeInteger(input.smtpDurationMs, 'smtpDurationMs');
+    const smtpCatchAll = requireTriState(input.smtpCatchAll, 'smtpCatchAll');
+    const outcomes = requireAssessmentOutcomeList(input.outcomes);
+    const componentErrors = requireSanitizedErrorList(input.componentErrors, 'componentErrors');
+    const policyVersion = requireNonEmptyString(input.policyVersion, 'policyVersion', 128);
+    const implementationVersion = requireNonEmptyString(input.implementationVersion, 'implementationVersion', 128);
+    if (input.classificationState !== 'NOT_CLASSIFIED') {
+      throw new Error(`${LOG_TAG} assessments cannot persist a classification (only NOT_CLASSIFIED)`);
+    }
+    const failureCode = requireNullableAssessmentString(input.failureCode, 'failureCode', 128);
+    const failureMessage = requireNullableAssessmentString(input.failureMessage, 'failureMessage', 512);
+
+    if (success && outcomes.includes('ASSESSMENT_FAILED')) {
+      throw new Error(`${LOG_TAG} a successful assessment cannot carry ASSESSMENT_FAILED`);
+    }
+    if (!success && !outcomes.includes('ASSESSMENT_FAILED')) {
+      throw new Error(`${LOG_TAG} a failed assessment must carry ASSESSMENT_FAILED`);
+    }
+    if (success && (failureCode !== null || failureMessage !== null)) {
+      throw new Error(`${LOG_TAG} a successful assessment cannot persist failure fields`);
+    }
+    if (!success && (failureCode === null || failureMessage === null)) {
+      throw new Error(`${LOG_TAG} a failed assessment requires sanitized failureCode and failureMessage`);
+    }
+    if (smtpAttempted && !smtpOptIn) {
+      throw new Error(`${LOG_TAG} SMTP cannot be attempted without explicit opt-in`);
+    }
+    if (
+      !smtpOptIn &&
+      (smtpStatus !== null ||
+        smtpReason !== null ||
+        smtpCode !== null ||
+        smtpReply !== null ||
+        smtpErrorCode !== null ||
+        smtpDurationMs !== null ||
+        smtpCatchAll !== null)
+    ) {
+      throw new Error(`${LOG_TAG} SMTP result fields require explicit opt-in`);
+    }
+    if (!smtpAttempted && (smtpCatchAll !== null || smtpDurationMs !== null)) {
+      throw new Error(`${LOG_TAG} catch-all evidence requires an actual SMTP attempt`);
+    }
+
+    this.stmtInsertDomainAssessment.run(
+      assessmentId,
+      canonicalHostname,
+      registrableDomain,
+      JSON.stringify(sourceIds),
+      JSON.stringify(sourceSnapshotIds),
+      JSON.stringify(sourceRefs),
+      lineageState,
+      createdAt,
+      completedAt,
+      success ? 1 : 0,
+      dnsStatus,
+      triStateToDb(hasMx),
+      triStateToDb(nullMx),
+      usedARecordFallback ? 1 : 0,
+      primaryMxHost,
+      primaryMxIp,
+      triStateToDb(hasSpf),
+      triStateToDb(hasDmarc),
+      JSON.stringify(mxHosts),
+      JSON.stringify(aRecordIps),
+      asnDatabaseAvailable ? 1 : 0,
+      asnNumber,
+      asnOrg,
+      asnDatabaseBuildEpoch,
+      smtpOptIn ? 1 : 0,
+      smtpAttempted ? 1 : 0,
+      smtpStatus,
+      smtpReason,
+      smtpCode,
+      smtpReply,
+      smtpErrorCode,
+      smtpDurationMs,
+      triStateToDb(smtpCatchAll),
+      JSON.stringify(outcomes),
+      JSON.stringify(componentErrors),
+      policyVersion,
+      implementationVersion,
+      failureCode,
+      failureMessage,
+    );
+  }
+
+  /** One assessment by ID; null when unknown. */
+  public getDomainAssessment(assessmentId: string): DomainAssessmentRecord | null {
+    this.assertOpen();
+    if (typeof assessmentId !== 'string' || assessmentId.length === 0) {
+      throw new TypeError(`${LOG_TAG} assessmentId must be a non-empty string`);
+    }
+    const row = this.stmtSelectDomainAssessment.get(assessmentId) as DomainAssessmentRow | undefined;
+    return row ? mapAssessmentRow(row) : null;
+  }
+
+  /** Assessment history for one EXACT hostname, newest first (never a parent collapse). */
+  public listDomainAssessmentsForHostname(hostname: string, limit = 20): DomainAssessmentRecord[] {
+    this.assertOpen();
+    const normalized = requireHostname(hostname, 'hostname');
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new TypeError(`${LOG_TAG} limit must be a positive integer`);
+    }
+    const rows = this.stmtListDomainAssessmentsByHostname.all(normalized, limit) as DomainAssessmentRow[];
+    return rows.map(mapAssessmentRow);
+  }
+
+  /** The most recent assessment attempt for one exact hostname; null when never assessed. */
+  public getLatestDomainAssessment(hostname: string): DomainAssessmentRecord | null {
+    this.assertOpen();
+    const normalized = requireHostname(hostname, 'hostname');
+    const row = this.stmtSelectLatestDomainAssessment.get(normalized) as DomainAssessmentRow | undefined;
+    return row ? mapAssessmentRow(row) : null;
+  }
+
+  /**
+   * Operational freshness of the latest assessment for one exact hostname
+   * (§8): FRESH (completed ≤ window), STALE, NEVER_ASSESSED, FAILED (latest
+   * attempt failed; prior successful history is reported separately and is
+   * never erased). NEVER blocks/allows a user.
+   */
+  public getDomainAssessmentFreshness(
+    hostname: string,
+    options: DomainAssessmentQueryOptions = {},
+  ): DomainAssessmentFreshness {
+    this.assertOpen();
+    const normalized = requireHostname(hostname, 'hostname');
+    const now = options.nowMs ?? Date.now();
+    const window = options.freshnessWindowMs ?? DEFAULT_DOMAIN_ASSESSMENT_FRESHNESS_WINDOW_MS;
+    requireNonNegativeInteger(now, 'nowMs');
+    if (!Number.isInteger(window) || window <= 0) {
+      throw new TypeError(`${LOG_TAG} freshnessWindowMs must be a positive integer (milliseconds)`);
+    }
+    const latestRow = this.stmtSelectLatestDomainAssessment.get(normalized) as DomainAssessmentRow | undefined;
+    const goodRow = this.stmtSelectLatestSuccessfulDomainAssessment.get(normalized) as DomainAssessmentRow | undefined;
+    const latest = latestRow ? mapAssessmentRow(latestRow) : null;
+    const good = goodRow ? mapAssessmentRow(goodRow) : null;
+    const lastGoodAgeMs = good && good.completedAt !== null ? now - good.completedAt : null;
+
+    let state: DomainAssessmentFreshnessState;
+    if (latest === null) {
+      state = 'NEVER_ASSESSED';
+    } else if (!latest.success) {
+      state = 'FAILED';
+    } else {
+      const reference = latest.completedAt ?? good?.completedAt ?? null;
+      if (reference === null) state = 'NEVER_ASSESSED';
+      else state = now - reference <= window ? 'FRESH' : 'STALE';
+    }
+
+    return {
+      hostname: normalized,
+      state,
+      lastAttemptedAt: latest?.createdAt ?? null,
+      lastCompletedAt: latest?.completedAt ?? null,
+      lastAssessmentId: latest?.assessmentId ?? null,
+      lastAssessmentSuccess: latest?.success ?? null,
+      lastSuccessfulAssessmentId: good?.assessmentId ?? null,
+      lastSuccessfulCompletedAt: good?.completedAt ?? null,
+      lastAttemptFailed: latest !== null && !latest.success,
+      lastGoodAgeMs,
+    };
+  }
+
+  /** Aggregate assessment freshness across every assessed hostname (operator view). */
+  public getDomainAssessmentStatusSummary(options: DomainAssessmentQueryOptions = {}): DomainAssessmentStatusSummary {
+    this.assertOpen();
+    const now = options.nowMs ?? Date.now();
+    const window = options.freshnessWindowMs ?? DEFAULT_DOMAIN_ASSESSMENT_FRESHNESS_WINDOW_MS;
+    requireNonNegativeInteger(now, 'nowMs');
+    if (!Number.isInteger(window) || window <= 0) {
+      throw new TypeError(`${LOG_TAG} freshnessWindowMs must be a positive integer (milliseconds)`);
+    }
+    const totalAssessments = this.countRows(this.stmtCountDomainAssessments);
+    const successfulAssessments = this.countRows(this.stmtCountSuccessfulDomainAssessments);
+    const hostnames = this.stmtListAssessedHostnames.all() as { canonical_hostname: string }[];
+    let fresh = 0;
+    let stale = 0;
+    let failed = 0;
+    for (const row of hostnames) {
+      const freshness = this.getDomainAssessmentFreshness(row.canonical_hostname, {
+        nowMs: now,
+        freshnessWindowMs: window,
+      });
+      if (freshness.state === 'FRESH') fresh += 1;
+      else if (freshness.state === 'FAILED') failed += 1;
+      else stale += 1;
+    }
+    return {
+      nowMs: now,
+      windowMs: window,
+      totalAssessments,
+      successfulAssessments,
+      failedAssessments: totalAssessments - successfulAssessments,
+      assessedHostnames: hostnames.length,
+      fresh,
+      stale,
+      failed,
+    };
+  }
+
   /**
    * Withdrawal marking inside the activation transaction: every current row
    * of this source whose hostname is absent from the new snapshot is marked
@@ -3858,6 +4552,51 @@ export class LocalStore {
     );
     this.stmtSelectCurrentSourceEvidence = this.db.prepare(
       'SELECT rowid AS id, * FROM source_domain_evidence WHERE source_id = ? AND present_in_current = 1 ORDER BY canonical_hostname ASC',
+    );
+
+    /* Phase 6C: assessments are APPEND-ONLY evidence. classification_state is
+     * bound as the literal NOT_CLASSIFIED (the schema CHECK enforces it), so
+     * no caller can persist a classification through this statement. */
+    this.stmtInsertDomainAssessment = this.db.prepare(`
+      INSERT INTO domain_assessments (
+        assessment_id, canonical_hostname, registrable_domain,
+        source_ids, source_snapshot_ids, source_refs, lineage_state,
+        created_at, completed_at, success,
+        dns_status, has_mx, null_mx, used_a_fallback,
+        primary_mx_host, primary_mx_ip, has_spf, has_dmarc,
+        mx_hosts, a_record_ips,
+        asn_database_available, asn_number, asn_org, asn_database_build_epoch,
+        smtp_opt_in, smtp_attempted, smtp_status, smtp_reason, smtp_code,
+        smtp_reply, smtp_error_code, smtp_duration_ms, smtp_catch_all,
+        outcomes, component_errors, policy_version, implementation_version,
+        classification_state, failure_code, failure_message
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, 'NOT_CLASSIFIED', ?, ?
+      )
+    `);
+    this.stmtSelectDomainAssessment = this.db.prepare(
+      'SELECT * FROM domain_assessments WHERE assessment_id = ?',
+    );
+    this.stmtListDomainAssessmentsByHostname = this.db.prepare(
+      'SELECT * FROM domain_assessments WHERE canonical_hostname = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+    );
+    this.stmtSelectLatestDomainAssessment = this.db.prepare(
+      'SELECT * FROM domain_assessments WHERE canonical_hostname = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+    );
+    this.stmtSelectLatestSuccessfulDomainAssessment = this.db.prepare(
+      `SELECT * FROM domain_assessments
+       WHERE canonical_hostname = ? AND success = 1 AND completed_at IS NOT NULL
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+    );
+    this.stmtCountDomainAssessments = this.db.prepare('SELECT COUNT(*) AS n FROM domain_assessments');
+    this.stmtCountSuccessfulDomainAssessments = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM domain_assessments WHERE success = 1',
+    );
+    this.stmtListAssessedHostnames = this.db.prepare(
+      'SELECT DISTINCT canonical_hostname FROM domain_assessments ORDER BY canonical_hostname ASC',
     );
   }
 

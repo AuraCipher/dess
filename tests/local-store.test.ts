@@ -20,6 +20,7 @@ const EXPECTED_TABLES = [
   'blocked_domains',
   'blocked_mx_hosts',
   'blocked_mx_ips',
+  'domain_assessments', // Phase 6C: DESS-owned append-only assessment history
   'domain_intelligence',
   'intelligence_source_syncs',
   'intelligence_sources',
@@ -32,6 +33,8 @@ const EXPECTED_TABLES = [
 ]; // Phase 5C + Phase 5F-A + Phase 5F-C + Phase 6B additions included; kept alphabetically sorted (test sorts the DB side).
 
 const EXPECTED_INDEXES = [
+  'idx_domain_assessments_created_at', // Phase 6C: assessment-order scans
+  'idx_domain_assessments_hostname_time', // Phase 6C: exact-host latest/history lookup
   'idx_intelligence_asn_expires_at',
   'idx_intelligence_expires_at',
   'idx_intelligence_status',
