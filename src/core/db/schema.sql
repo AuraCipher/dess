@@ -247,3 +247,98 @@ CREATE INDEX IF NOT EXISTS idx_velocity_mxip_window
     ON velocity_mxip_observations(ip, observed_at);
 
 CREATE INDEX IF NOT EXISTS idx_source_syncs_source_time ON intelligence_source_syncs(source_id, attempted_at);
+
+-- 11. Provenance-aware intelligence evidence ledger — source snapshots
+--     (Phase 6B; policy: DESS_DECISIONS.md §8.17 and the ingestion model in
+--     DESS_INTELLIGENCE_SOURCES.md). This table records EVERY controlled
+--     ingestion attempt — successful AND failed — for the intelligence
+--     sources selected in Phase 6A/6B. EVIDENCE ONLY: no row here ever
+--     mutates blocked_domains/blocked_mx_hosts/blocked_mx_ips/allowed_domains,
+--     temporary restrictions, risk scoring or verification outcomes, and no
+--     consumer in this phase may use these rows for enforcement.
+--     validation_state: 'validated' (artifact retrieved, parsed, validated
+--     and fully accepted) or 'failed' (any required step failed; diagnostics
+--     holds the sanitized reason). Exactly ONE snapshot per source may have
+--     activated = 1 (the last-good snapshot); activation happens INSIDE the
+--     same transaction that inserts the snapshot and its evidence rows, so a
+--     failed import can never partially activate. A failed attempt never
+--     replaces or erases last-good evidence.
+--     source_generated_at is stored in RAW SOURCE UNITS — FakeFilter's epoch
+--     SECONDS are preserved exactly as published (never converted to DESS's
+--     millisecond convention); sources without a generation timestamp store
+--     NULL (never invented). diagnostics is single-line, length-bounded and
+--     free of raw feed content, credentials and email addresses.
+--     No cleartext email addresses and no velocity observations exist in the
+--     intelligence ledger (imported feed presence is not a submission).
+CREATE TABLE IF NOT EXISTS source_snapshots (
+    snapshot_id         TEXT PRIMARY KEY,
+    source_id           TEXT NOT NULL,
+    retrieved_at        INTEGER NOT NULL,          -- DESS retrieval time (Unix ms)
+    validation_state    TEXT NOT NULL CHECK (validation_state IN ('validated','failed')),
+    artifact_sha256     TEXT CHECK (artifact_sha256 IS NULL OR length(artifact_sha256) = 64),
+    artifact_bytes      INTEGER CHECK (artifact_bytes IS NULL OR artifact_bytes >= 0),
+    parsed_count        INTEGER NOT NULL DEFAULT 0 CHECK (parsed_count >= 0),
+    accepted_count      INTEGER NOT NULL DEFAULT 0 CHECK (accepted_count >= 0),
+    rejected_count      INTEGER NOT NULL DEFAULT 0 CHECK (rejected_count >= 0),
+    duplicate_count     INTEGER NOT NULL DEFAULT 0 CHECK (duplicate_count >= 0),
+    source_generated_at INTEGER,                   -- RAW source units (see above); NULL = source provides none
+    parser_version      TEXT,
+    importer_version    TEXT,
+    diagnostics         TEXT,
+    activated           INTEGER NOT NULL DEFAULT 0 CHECK (activated IN (0,1))
+);
+
+CREATE INDEX IF NOT EXISTS idx_source_snapshots_source_time
+    ON source_snapshots(source_id, retrieved_at);
+CREATE INDEX IF NOT EXISTS idx_source_snapshots_source_activated
+    ON source_snapshots(source_id, activated);
+
+-- 12. Provenance-aware intelligence evidence ledger — per-domain source
+--     evidence (Phase 6B). ONE row per (source, snapshot, canonical hostname)
+--     observation version. PRESERVATION RULES: rows are immutable history
+--     except the denormalized present_in_current flag; a domain disappearing
+--     from a newer valid snapshot is marked absent (present_in_current = 0)
+--     and its earlier evidence is NEVER deleted; a reappearing domain creates
+--     a NEW row (a new observation version) — history is never rewritten.
+--     Withdrawal is NOT a block decision and NOT an allow decision; it only
+--     records that the source no longer lists the entry.
+--     source_first_seen/source_last_seen hold SOURCE-PROVIDED timestamps in
+--     RAW source units (FakeFilter: epoch SECONDS; Source C: always NULL —
+--     its format provides no per-domain timestamps and DESS never fabricates
+--     any). dess_first_observed/dess_last_observed are DESS's OWN epoch
+--     MILLISECONDS — deliberately distinct from both feed freshness and
+--     source-provided timestamps. entry_kind distinguishes an exact-host
+--     record from a root-domain record; matching semantics are EXACT
+--     canonical hostname only — no parent/child/sibling inheritance, no
+--     wildcard matching, and entries are never broadened beyond what the
+--     publisher listed. lineage_state is the typed independence assessment of
+--     this source's observation relative to the other ingested sources
+--     (UNKNOWN when independence cannot be established; feed presence alone
+--     is never a confidence score). providers holds the validated JSON
+--     provider list (FakeFilter's monitoring-site grouping) or NULL for
+--     sources without per-domain attribution.
+CREATE TABLE IF NOT EXISTS source_domain_evidence (
+    canonical_hostname  TEXT NOT NULL,
+    registrable_domain  TEXT NOT NULL,
+    source_id           TEXT NOT NULL,
+    snapshot_id         TEXT NOT NULL,
+    source_first_seen   INTEGER,                   -- RAW source units; NULL = source provides none
+    source_last_seen    INTEGER,                   -- RAW source units; NULL = source provides none
+    dess_first_observed INTEGER NOT NULL,          -- Unix ms (DESS observation)
+    dess_last_observed  INTEGER NOT NULL,          -- Unix ms (DESS observation)
+    entry_kind          TEXT NOT NULL CHECK (entry_kind IN ('root_domain','exact_host')),
+    lineage_state       TEXT NOT NULL CHECK (lineage_state IN ('INDEPENDENT','SHARED_LINEAGE','POTENTIAL_CORRELATION','UNKNOWN')),
+    present_in_current  INTEGER NOT NULL DEFAULT 1 CHECK (present_in_current IN (0,1)),
+    providers           TEXT,                      -- JSON string[] (source-provided grouping) or NULL
+    CHECK (dess_last_observed >= dess_first_observed)
+);
+
+-- One observation version per (source, snapshot, hostname).
+CREATE UNIQUE INDEX IF NOT EXISTS idx_source_evidence_identity
+    ON source_domain_evidence(source_id, snapshot_id, canonical_hostname);
+-- Per-host history lookups (all versions across all sources).
+CREATE INDEX IF NOT EXISTS idx_source_evidence_hostname
+    ON source_domain_evidence(canonical_hostname);
+-- Current-view scans per source (withdrawal diffing, evidence consumers).
+CREATE INDEX IF NOT EXISTS idx_source_evidence_source_current
+    ON source_domain_evidence(source_id, present_in_current);

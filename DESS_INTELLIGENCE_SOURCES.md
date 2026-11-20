@@ -4,7 +4,9 @@
 **Scope:** source research, license verification, provenance/lineage analysis and documentation ONLY.
 **Non-goals (binding for this phase):** no feed ingestion, no `intelligence_sources` rows in the live database, no seed-list content, no scoring or outcome changes, no permanent automatic classification, no network calls in the verification path, no scheduled synchronization, no new dependencies, no API endpoints.
 
-Related records: `DESS_DECISIONS.md` §5.4 (IC-04 protocol), §8.12 item A (CONFIRMED_DISPOSABLE registry seam — prepared, DISABLED), §8.16 (Phase 6A decision record), OD-02, OD-03.
+Related records: `DESS_DECISIONS.md` §5.4 (IC-04 protocol), §8.12 item A (CONFIRMED_DISPOSABLE registry seam — prepared, DISABLED), §8.16 (Phase 6A decision record), §8.17 (Phase 6B implemented ingestion), OD-02, OD-03.
+
+**Phase 6B implementation (2026-11-20):** this document remains the Phase 6A qualification evidence record. Section 9 (added by Phase 6B) documents the **implemented** controlled-ingestion subsystem and provenance evidence ledger. It integrates only the two pre-qualified sources below (`DESS-SRC-002` primary, `DESS-SRC-003` supporting-only), changes no classification or enforcement policy, and leaves OD-02/OD-03 **OPEN**.
 
 ---
 
@@ -289,6 +291,15 @@ Distinctions that are now binding DESS policy direction:
 
 No downloaded dataset, feed excerpt, or secret is committed to this repository.
 
+**Phase 6B re-verification (2026-11-20 UTC, before implementation):** both selected artifacts were retrieved again from their fixed registry URLs and inspected structurally. Both feeds had advanced since the 2026-11-17 audit (normal daily/upstream updates), so the bytes are **not** identical to the table above:
+
+| Artifact | Phase 6B bytes | Phase 6B SHA-256 | Structure verified |
+|---|---|---|---|
+| `DESS-SRC-002` `json/data_version2.json` | 641,589 | `c9c84404c837362fc99b722386eefd1122cab408f38710e1831014b4229b4d94` | unchanged JSON v2 dictionary: `version=2`, RAW `t=1795133020` epoch seconds, 4,135 PSL-domain keys / 4,786 host entries, `providers[]` + `hosts{firstseen,lastseen}` |
+| `DESS-SRC-003` `disposable_email_blocklist.conf` | 150,949 | `d0ee73b42a7e8fc7aa679b39e7e661244a6d3e09bc7e2235901614706e540ae8` | unchanged plain TXT, one domain per line, 10,400 non-blank entries, no comments/timestamps |
+
+Conclusion: no material schema change; both parsers accept the current artifacts. The Phase 6A hashes remain the pinned audit record; current hashes are recorded here per retrieval snapshot and are expected to change as the publishers update their feeds.
+
 ---
 
 ## 8. Recommendations and remaining limitations
@@ -309,3 +320,120 @@ No downloaded dataset, feed excerpt, or secret is committed to this repository.
 - Verifly's dataset could not be verified at all from public artifacts (403/JS-only page).
 - FFraud's stall (14 days at audit) may be transient; re-audit before any future selection.
 - The `disposable` org's upstream composition evolves (e.g., the 2025-10 mailservices refactor reshaped strict/forwarding lists); lineage shares in this document are pinned to the hashed 2026-11-17 snapshots.
+
+---
+
+## 9. Phase 6B — implemented controlled ingestion and provenance evidence ledger (2026-11-20)
+
+### 9.1 Boundary and non-goals
+
+The ingestion subsystem is an **evidence ledger**, implemented in `src/core/sync/` and exposed through the operator command `npm run sync:intel`. It is deliberately independent of:
+
+- permanent blocklists (`blocked_domains`), allowlists (`allowed_domains`) and MX blocklists;
+- MX/A/SPF/DMARC intelligence and ASN registries;
+- temporary restrictions and velocity observations;
+- verification logs, risk scoring, verification outcomes and the `disposableRegistry` classification seam.
+
+**Imported evidence never changes a verification result.** No source is enforcement-eligible, feed presence is never treated as confirmed disposability, and permanent automatic classification remains **DISABLED**. A future reviewed classification service may consume this ledger, but that service does not exist in this phase and cannot be enabled by configuration. There is no scheduler/timer, no startup hook, no verification-path fetch, no HTTP API and no dashboard.
+
+### 9.2 Source registry (typed)
+
+`src/core/sync/source-registry.ts` is the identity authority for exactly two sources:
+
+| Canonical ID | Publisher | Role | Qualification | License | Classification support | Enforcement |
+|---|---|---|---|---|---|---|
+| `DESS-SRC-002` | 7c / FakeFilter | `PRIMARY_EVIDENCE_FEED` | `QUALIFIED` | BSD-3-Clause | `EVIDENCE_SUPPORT_ONLY` | `INELIGIBLE` |
+| `DESS-SRC-003` | disposable-email-domains org (former martenson repo, verified transfer) | `SUPPORTING_ONLY_FEED` | `SUPPORTING_ONLY` | CC0-1.0 | `EVIDENCE_SUPPORT_ONLY` | `INELIGIBLE` |
+
+Descriptors are deeply frozen. `EnforcementEligibility` has only the literal `INELIGIBLE`, and `getEnforcementEligibleSources()` always returns `[]`; no option, environment variable or configuration file can upgrade a supporting-only source or wire imported evidence to enforcement. Both registry sources remain unpopulated in the legacy `intelligence_sources`/`intelligence_source_syncs` management tables — the typed registry is the identity authority and the Phase 6B ledger is the evidence store.
+
+### 9.3 Snapshot identity and data model
+
+Two tables are added by `src/core/db/schema.sql` (idempotent, indexed, forward-only):
+
+- **`source_snapshots`** — one row per retrieval/attempt:
+  `snapshot_id` (TEXT UUID primary key), `source_id`, `retrieved_at` (DESS epoch **milliseconds**), `validation_state` (`validated|failed`), exact-bytes `artifact_sha256`, `artifact_bytes`, `parsed_count`, `accepted_count`, `rejected_count`, `duplicate_count`, `source_generated_at` (**RAW source units; FakeFilter epoch SECONDS, never converted; Source C always NULL**), `parser_version`, `importer_version`, sanitized single-line `diagnostics`, `activated`.
+- **`source_domain_evidence`** — observation versions:
+  canonical hostname, registrable domain (PSL, provenance only), source ID, snapshot ID, RAW source first/last seen (or NULL when the source provides none), DESS first/last observed (epoch milliseconds), entry kind (`root_domain|exact_host`), typed lineage state, `present_in_current`, validated JSON `providers` (FakeFilter grouping) or NULL.
+
+Identity and preservation rules:
+
+- one unique row per `(source_id, snapshot_id, canonical_hostname)`;
+- exactly one activated snapshot per source (the previous one is deactivated in the same transaction);
+- continuing observations refresh the current row (DESS last-observed moves forward; DESS first-observed and source first-seen are preserved; source last-seen is only replaced when the new snapshot provides one);
+- withdrawal freezes a row with `present_in_current = 0` — rows are never deleted;
+- reappearance creates a **new** observation version, never rewriting history;
+- no cleartext email address is stored anywhere in these tables.
+
+### 9.4 Parsers, formats and versions
+
+Parsing is pure CPU, separate from retrieval and persistence:
+
+| Source | Parser version | Accepted format | Structural rejection | Entry-level rejection |
+|---|---|---|---|---|
+| `DESS-SRC-002` | `fakefilter-json-v2/1` | JSON object: `version=2`, RAW `t` epoch seconds, `domains{<psl-key>:{providers:[string], hosts:{<host>:{firstseen,lastseen}}}}` | wrong version, invalid `t`, non-object `domains`, missing/empty/non-string `providers`, non-object `hosts`/host values — rejects the **whole** artifact | missing/invalid timestamps or `lastseen < firstseen` — rejects that **entry** (counted) |
+| `DESS-SRC-003` | `sourcec-conf/1` | Plain TXT, one domain per line; 3rd-level entries allowed where PSL requires them; no comment syntax; no timestamps | wholly blank file (never a valid withdrawal) | blank/whitespace lines skipped and counted; every non-blank line (including `#`-prefixed drift) is a candidate and is rejected per entry if invalid |
+
+Importer version: `dess-intel-import/1`. FakeFilter timestamps remain RAW epoch seconds in `source_generated_at` and per-entry columns; Source C never receives fabricated timestamps.
+
+### 9.5 Domain safeguards (no widening)
+
+`src/core/sync/domain-validation.ts` mirrors the project normalizer: trim → lowercase → `url.domainToASCII` → RFC label/length checks → IP rejection → `tldts` registrable domain with **default** PSL options. Rules:
+
+- the **exact source-listed hostname** is preserved as `canonical_hostname`; the registrable domain is stored separately for provenance;
+- `entry_kind` is `root_domain` only when canonical equals registrable, otherwise `exact_host`;
+- default matching semantics downstream are **exact canonical hostname only** — no parent/child/sibling inheritance, no root-domain collapse-and-block, no wildcards;
+- invalid entries are rejected, never broadened: empty/whitespace, malformed labels/punycode, over-length, IPv4/IPv6 literals, bare public suffixes/single labels, wildcard patterns;
+- IDN input is normalized to punycode via the existing project convention; hosts inside a listed root domain are not inferred.
+
+### 9.6 Atomic import sequence and failure semantics
+
+For each source, the importer performs: acquire (fixed registry URL over HTTPS or a local fixture) → validate status/size → SHA-256 of the exact bytes → parse → validate the whole artifact → normalize/validate every entry → compute statistics → deterministic snapshot sanity → **one SQLite transaction** (withdraw absent → apply evidence → deactivate previous → insert activated snapshot) → activation visible only after commit.
+
+- **Empty/malformed feed:** parsed=0 → `EMPTY_FEED`; parsed>0 but accepted=0 → `MALFORMED_FEED`. Neither is ever treated as a withdrawal of all domains.
+- **Other failures:** structural schema drift (`SCHEMA_CHANGED`), retrieval/HTTP/redirect/size/timeout/content-type errors, fixture errors, store failures and transaction failures produce an explicit unsuccessful result. A sanitized failure snapshot is recorded (one bounded, single-line diagnostic; no raw feed content), while the previous last-good snapshot and all evidence remain untouched. Dry-runs persist nothing, including failure records.
+- **Warnings, never silent rejection:** `LARGE_REMOVAL` (>50% of currently present domains absent), `LARGE_ADDITION` (feed more than doubles the previous present set), `HIGH_INVALID_RATIO` (rejected >10% of accepted). Warnings never block activation and no arbitrary universal change threshold is applied.
+- **Same hash re-import:** atomically re-observes the feed and reports `unchanged`; the snapshot is still new and becomes active.
+
+### 9.7 Freshness (feed status, never enforcement)
+
+`DEFAULT_SOURCE_FRESHNESS_WINDOW_MS = 72 hours`. Freshness is computed from the DESS retrieval time of the **last-good validated** snapshot, not from source-provided per-domain timestamps:
+
+- `NEVER_SYNCED` — no successful snapshot (even if failed attempts exist);
+- `DEGRADED` — the most recent attempt failed and a last-good snapshot is retained;
+- `FRESH` — last-good age ≤ window (exact boundary is fresh);
+- `STALE` — last-good exists but is older than the window.
+
+A failed sync never replaces last-good evidence. Freshness never blocks, allows or scores a verification. Source C's freshness is therefore DESS retrieval time only; FakeFilter's RAW `t`/`firstseen`/`lastseen` stay separate.
+
+### 9.8 Lineage and independence
+
+Canonical IDs are stable; mirrors, forks, aggregators and distribution channels do not become new identities. Source C's former `martenson` URL maps forever to `DESS-SRC-003` (verified repository transfer). Reusing a domain across sources keeps every source identity, but is not independent confirmation.
+
+Typed states: `INDEPENDENT | SHARED_LINEAGE | POTENTIAL_CORRELATION | UNKNOWN`. The measured C↔FakeFilter pair is recorded as `POTENTIAL_CORRELATION` (methodologically distinct pipelines with a measured shared-generator ecosystem overlap). The conservative query rule returns the least-confident state among the other ingested sources and `UNKNOWN` when independence cannot be established; **feed count is never a confidence or corroboration score**.
+
+### 9.9 Withdrawal and reappearance
+
+A domain absent from a newer **valid** snapshot is marked `present_in_current = 0` with its prior observation preserved. This records only that the publisher no longer lists the entry: it is **not a block**, **not an allow**, and not a classification decision. Evidence is never deleted. Reappearance inserts a new observation version; the old withdrawal remains visible in history (`getDomainSourceEvidence(hostname)`). Empty/truncated feeds cannot trigger mass withdrawal.
+
+### 9.10 Operator CLI
+
+```
+npm run sync:intel -- [--db <path>] [--source fakefilter|sourcec|all]
+                       [--dry-run] [--fixture <path>] [--status] [--json]
+```
+
+- execution is explicit and operator-driven (sequential imports; no scheduler, startup hook or verification-path integration);
+- `--fixture` imports a local artifact with **no network** and applies to exactly one selected source;
+- `--dry-run` validates everything and persists nothing;
+- `--status` prints per-source freshness, last-good snapshot/hash, lineage state and `INELIGIBLE` enforcement eligibility (JSON with `--json`);
+- exit codes: `0` requested work completed (warnings included), `1` at least one import failed, `2` usage error.
+
+Network safety: Node built-ins, HTTPS only, fixed allowlisted registry URLs (no user-supplied URLs), 30 s deadline, 16 MiB cap, at most 3 same-host HTTPS redirects, HTML responses rejected, exactly one attempt per URL (redirects are not retries), no credentials and no emails sent. Only two fixed registry URLs can ever be retrieved; artifact content never triggers further requests or executes code.
+
+### 9.11 Operational warnings and residual limitations
+
+- Both upstream feeds change continuously; hashes in §7 are audit/retrieval pins, not permanent identifiers. Re-run the CLI explicitly and inspect stats/warnings.
+- FakeFilter remains the only per-host temporal provenance; Source C is supporting-only and historical-drift-prone. Do not read two feed presences as independent confirmation.
+- The subsystem does not decide disposability, does not alter the 70-point threshold, weights, restriction durations or EX-16 windows, and does not populate permanent blocklists/allowlists.
+- Classification and any enforcement use require a separate operator-approved decision (OD-02/OD-03 and a DESS-owned verification step); this phase does not grant it.

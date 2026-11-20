@@ -23,6 +23,7 @@
     "check": "tsx standalone/cli.ts",
     "download:asn": "tsx scripts/fetch-asn.ts",
     "seed:mx": "tsx scripts/seed-mx-intel.ts",
+    "sync:intel": "tsx scripts/sync-intelligence.ts",
     "test": "vitest run"
   },
   "dependencies": {

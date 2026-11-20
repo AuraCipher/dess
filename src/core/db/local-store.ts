@@ -1195,6 +1195,257 @@ function normalizeIpEntry(entry: unknown): string | null {
 /* LocalStore                                                          */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Phase 6B: provenance-aware intelligence evidence ledger (§8.17)      */
+/* ------------------------------------------------------------------ */
+
+export type SourceSnapshotValidationState = 'validated' | 'failed';
+/** Exact-host vs root-domain record kind (no widening ever occurs). */
+export type SourceEntryKind = 'root_domain' | 'exact_host';
+/** Typed independence assessment (Phase 6A lineage model; §5 of the manifest). */
+export type EvidenceLineageState = 'INDEPENDENT' | 'SHARED_LINEAGE' | 'POTENTIAL_CORRELATION' | 'UNKNOWN';
+/** Snapshot freshness states (Phase 6B §10 — feed freshness, never enforcement). */
+export type SourceFreshnessState = 'FRESH' | 'STALE' | 'NEVER_SYNCED' | 'DEGRADED';
+
+/** Default snapshot freshness window: 72 hours. Both selected sources update
+ * approximately daily; 72 h tolerates missed refreshes without treating old
+ * snapshots as indefinitely current. Injectable at every query site. */
+export const DEFAULT_SOURCE_FRESHNESS_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+export interface SourceSnapshotRecord {
+  snapshotId: string;
+  sourceId: string;
+  /** DESS retrieval time (Unix ms). */
+  retrievedAt: number;
+  validationState: SourceSnapshotValidationState;
+  artifactSha256: string | null;
+  artifactBytes: number | null;
+  parsedCount: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  duplicateCount: number;
+  /** RAW source units (FakeFilter: epoch seconds) — never converted; null when the source provides none. */
+  sourceGeneratedAt: number | null;
+  parserVersion: string | null;
+  importerVersion: string | null;
+  /** Sanitized single-line failure diagnostic (null for validated snapshots). */
+  diagnostics: string | null;
+  activated: boolean;
+}
+
+/** One normalized, validated per-host/per-domain evidence entry produced by a
+ * parser and accepted by the importer. */
+export interface SourceEvidenceEntry {
+  canonicalHostname: string;
+  registrableDomain: string;
+  entryKind: SourceEntryKind;
+  /** Source-provided first-seen in RAW source units, or null (never invented). */
+  sourceFirstSeen: number | null;
+  /** Source-provided last-seen in RAW source units, or null (never invented). */
+  sourceLastSeen: number | null;
+  /** Source-provided provider grouping (FakeFilter) or null. */
+  providers: readonly string[] | null;
+}
+
+export interface SourceSnapshotActivation {
+  snapshotId: string;
+  sourceId: string;
+  /** DESS retrieval time (Unix ms). */
+  retrievedAt: number;
+  /** SHA-256 of the exact retrieved bytes (lowercase hex, 64 chars). */
+  artifactSha256: string;
+  artifactBytes: number;
+  parsedCount: number;
+  acceptedCount: number;
+  rejectedCount: number;
+  duplicateCount: number;
+  sourceGeneratedAt: number | null;
+  parserVersion: string;
+  importerVersion: string;
+  /** Exactly `acceptedCount` validated, de-duplicated entries. */
+  entries: readonly SourceEvidenceEntry[];
+  /** DESS observation time for dess_first_observed/dess_last_observed (Unix ms). */
+  observedAt: number;
+  /** Typed independence state stamped on every evidence row of this snapshot. */
+  lineageState: EvidenceLineageState;
+}
+
+export interface SourceSnapshotActivationResult {
+  activated: boolean;
+  /** Evidence rows marked absent by this activation (withdrawals). */
+  removedCount: number;
+  /** Brand-new observation rows created by this activation. */
+  addedCount: number;
+  /** Existing current rows refreshed by this activation. */
+  continuingCount: number;
+}
+
+export interface FailedSourceSnapshotRecord {
+  snapshotId: string;
+  sourceId: string;
+  retrievedAt: number;
+  artifactSha256?: string | null;
+  artifactBytes?: number | null;
+  parsedCount?: number;
+  rejectedCount?: number;
+  sourceGeneratedAt?: number | null;
+  parserVersion?: string | null;
+  importerVersion: string;
+  /** Sanitized single-line diagnostic (bounded; no raw feed content). */
+  diagnostics: string;
+}
+
+export interface SourceFreshnessSnapshot {
+  sourceId: string;
+  state: SourceFreshnessState;
+  /** Unix ms of the most recent attempt of any kind (null when never attempted). */
+  lastAttemptedAt: number | null;
+  /** Unix ms of the last successful (activated) snapshot (null when none). */
+  lastSuccessAt: number | null;
+  /** Age of the last-good snapshot in ms (null when none exists). */
+  lastGoodAgeMs: number | null;
+  lastGoodSnapshotId: string | null;
+  lastGoodSha256: string | null;
+  /** true when the most recent attempt failed while a last-good snapshot remains available. */
+  lastAttemptFailed: boolean;
+}
+
+export interface SourceDomainEvidenceRecord {
+  /** Surrogate id (SQLite rowid). */
+  id: number;
+  canonicalHostname: string;
+  registrableDomain: string;
+  sourceId: string;
+  snapshotId: string;
+  /** RAW source units; null when the source provides none. */
+  sourceFirstSeen: number | null;
+  /** RAW source units; null when the source provides none. */
+  sourceLastSeen: number | null;
+  dessFirstObserved: number;
+  dessLastObserved: number;
+  entryKind: SourceEntryKind;
+  lineageState: EvidenceLineageState;
+  presentInCurrent: boolean;
+  /** Validated JSON provider array (FakeFilter) or null. */
+  providers: string[] | null;
+}
+
+export interface SourceFreshnessQueryOptions {
+  /** Clock override (Unix ms); default Date.now(). */
+  nowMs?: number;
+  /** Freshness window override (ms); default DEFAULT_SOURCE_FRESHNESS_WINDOW_MS. */
+  freshnessWindowMs?: number;
+}
+
+/* Raw row shapes (snake_case mirrors schema.sql columns). */
+interface SourceSnapshotRow {
+  snapshot_id: string;
+  source_id: string;
+  retrieved_at: number;
+  validation_state: string;
+  artifact_sha256: string | null;
+  artifact_bytes: number | null;
+  parsed_count: number;
+  accepted_count: number;
+  rejected_count: number;
+  duplicate_count: number;
+  source_generated_at: number | null;
+  parser_version: string | null;
+  importer_version: string | null;
+  diagnostics: string | null;
+  activated: number;
+}
+
+interface SourceEvidenceRow {
+  id: number;
+  canonical_hostname: string;
+  registrable_domain: string;
+  source_id: string;
+  snapshot_id: string;
+  source_first_seen: number | null;
+  source_last_seen: number | null;
+  dess_first_observed: number;
+  dess_last_observed: number;
+  entry_kind: string;
+  lineage_state: string;
+  present_in_current: number;
+  providers: string | null;
+}
+
+const SNAPSHOT_VALIDATION_STATES: ReadonlySet<string> = new Set(['validated', 'failed']);
+const EVIDENCE_LINEAGE_STATES: ReadonlySet<string> = new Set([
+  'INDEPENDENT', 'SHARED_LINEAGE', 'POTENTIAL_CORRELATION', 'UNKNOWN',
+]);
+const EVIDENCE_ENTRY_KINDS: ReadonlySet<string> = new Set(['root_domain', 'exact_host']);
+
+function requireSnapshotValidationState(value: string): SourceSnapshotValidationState {
+  if (typeof value !== 'string' || !SNAPSHOT_VALIDATION_STATES.has(value)) {
+    throw new Error(`[DESS] source snapshot validation_state "${String(value)}" is not a known state`);
+  }
+  return value as SourceSnapshotValidationState;
+}
+
+function requireEvidenceLineageState(value: string): EvidenceLineageState {
+  if (typeof value !== 'string' || !EVIDENCE_LINEAGE_STATES.has(value)) {
+    throw new Error(`[DESS] evidence lineage_state "${String(value)}" is not a known state`);
+  }
+  return value as EvidenceLineageState;
+}
+
+function requireEvidenceEntryKind(value: string): SourceEntryKind {
+  if (typeof value !== 'string' || !EVIDENCE_ENTRY_KINDS.has(value)) {
+    throw new Error(`[DESS] evidence entry_kind "${String(value)}" is not a known kind`);
+  }
+  return value as SourceEntryKind;
+}
+
+function mapSnapshotRow(row: SourceSnapshotRow): SourceSnapshotRecord {
+  return {
+    snapshotId: row.snapshot_id,
+    sourceId: row.source_id,
+    retrievedAt: Number(row.retrieved_at),
+    validationState: requireSnapshotValidationState(row.validation_state),
+    artifactSha256: row.artifact_sha256,
+    artifactBytes: row.artifact_bytes === null ? null : Number(row.artifact_bytes),
+    parsedCount: Number(row.parsed_count),
+    acceptedCount: Number(row.accepted_count),
+    rejectedCount: Number(row.rejected_count),
+    duplicateCount: Number(row.duplicate_count),
+    sourceGeneratedAt: row.source_generated_at === null ? null : Number(row.source_generated_at),
+    parserVersion: row.parser_version,
+    importerVersion: row.importer_version,
+    diagnostics: row.diagnostics,
+    activated: row.activated === 1,
+  };
+}
+
+function mapEvidenceRow(row: SourceEvidenceRow): SourceDomainEvidenceRecord {
+  return {
+    id: Number(row.id),
+    canonicalHostname: row.canonical_hostname,
+    registrableDomain: row.registrable_domain,
+    sourceId: row.source_id,
+    snapshotId: row.snapshot_id,
+    sourceFirstSeen: row.source_first_seen === null ? null : Number(row.source_first_seen),
+    sourceLastSeen: row.source_last_seen === null ? null : Number(row.source_last_seen),
+    dessFirstObserved: Number(row.dess_first_observed),
+    dessLastObserved: Number(row.dess_last_observed),
+    entryKind: requireEvidenceEntryKind(row.entry_kind),
+    lineageState: requireEvidenceLineageState(row.lineage_state),
+    presentInCurrent: row.present_in_current === 1,
+    providers: row.providers === null ? null : parseProvidersJson(row.providers),
+  };
+}
+
+/** Validates a stored providers JSON column (string[] of non-empty strings). */
+function parseProvidersJson(text: string): string[] {
+  const parsed = parseJsonStringArray(text);
+  if (parsed.some((provider) => typeof provider !== 'string' || provider.length === 0)) {
+    throw new Error('[DESS] stored evidence providers JSON holds a non-string or empty entry');
+  }
+  return parsed;
+}
+
 export class LocalStore {
   /* Paths (public readonly for diagnostics and tests). */
   public readonly databasePath: string;
@@ -1301,6 +1552,22 @@ export class LocalStore {
   private stmtSelectMxIpVelocityCounts!: Database.Statement;
   private stmtPurgeVelocityDomainObservations!: Database.Statement;
   private stmtPurgeVelocityMxIpObservations!: Database.Statement;
+
+  /* Phase 6B: provenance-aware intelligence evidence ledger (§8.17). */
+  private stmtInsertSourceSnapshot!: Database.Statement;
+  private stmtInsertFailedSourceSnapshot!: Database.Statement;
+  private stmtDeactivateSourceSnapshots!: Database.Statement;
+  private stmtSelectActiveSourceSnapshot!: Database.Statement;
+  private stmtSelectLatestSourceSnapshot!: Database.Statement;
+  private stmtListSourceSnapshots!: Database.Statement;
+  private stmtInsertSourceEvidence!: Database.Statement;
+  private stmtRefreshSourceEvidence!: Database.Statement;
+  private stmtWithdrawSourceEvidence!: Database.Statement;
+  private stmtSelectCurrentSourceEvidenceRow!: Database.Statement;
+  private stmtSelectCurrentSourceEvidenceHostnames!: Database.Statement;
+  private stmtCountCurrentSourceEvidence!: Database.Statement;
+  private stmtSelectSourceEvidenceByHostname!: Database.Statement;
+  private stmtSelectCurrentSourceEvidence!: Database.Statement;
 
   constructor(options: LocalStoreOptions = {}) {
     const opts = {
@@ -3002,6 +3269,307 @@ export class LocalStore {
   /* ---------------------------------------------------------------- */
 
 
+  /* ---------------------------------------------------------------- */
+  /* Phase 6B: provenance-aware intelligence evidence ledger (§8.17)   */
+  /*                                                                  */
+  /* EVIDENCE ONLY: nothing in this section ever touches the four      */
+  /* EX-21 enforcement tables, temporary restrictions, risk scoring,   */
+  /* verification outcomes or velocity observations. Withdrawals mark  */
+  /* rows absent; they are never block or allow decisions.             */
+  /* ---------------------------------------------------------------- */
+
+  /**
+   * Records a FAILED ingestion attempt (audit row; never activated, never
+   * evidence). Single atomic statement; a failure here propagates to the
+   * importer, which reports the unsuccessful result without a ledger row.
+   */
+  public recordFailedSourceSnapshot(input: FailedSourceSnapshotRecord): void {
+    this.assertOpen();
+    requireNonNegativeInteger(input.retrievedAt, 'retrievedAt');
+    if (typeof input.sourceId !== 'string' || input.sourceId.length === 0) {
+      throw new TypeError('[DESS] sourceId must be a non-empty string');
+    }
+    if (typeof input.snapshotId !== 'string' || input.snapshotId.length === 0) {
+      throw new TypeError('[DESS] snapshotId must be a non-empty string');
+    }
+    if (typeof input.diagnostics !== 'string' || input.diagnostics.length === 0) {
+      throw new TypeError('[DESS] diagnostics must be a non-empty sanitized string');
+    }
+    if (input.artifactSha256 != null && !/^[0-9a-f]{64}$/.test(input.artifactSha256)) {
+      throw new TypeError('[DESS] artifactSha256 must be lowercase 64-character hex');
+    }
+    this.stmtInsertFailedSourceSnapshot.run(
+      input.snapshotId,
+      input.sourceId,
+      input.retrievedAt,
+      input.artifactSha256 ?? null,
+      input.artifactBytes ?? null,
+      input.parsedCount ?? 0,
+      input.rejectedCount ?? 0,
+      input.sourceGeneratedAt ?? null,
+      input.parserVersion ?? null,
+      input.importerVersion,
+      input.diagnostics,
+    );
+  }
+
+  /**
+   * Persists one validated snapshot and its evidence atomically, then
+   * activates it as the source's last-good snapshot.
+   *
+   * ONE transaction performs, in order:
+   *   1. withdrawal marking — current rows whose hostname is absent from the
+   *      new snapshot become present_in_current = 0 (history preserved);
+   *   2. evidence application — continuing hostnames refresh their current
+   *      row (dess_last_observed bumped; first-observed and source-first-seen
+   *      preserved), all others become brand-new observation rows;
+   *   3. the previous activated snapshot is deactivated;
+   *   4. the new snapshot row is inserted with activated = 1.
+   * Any failure rolls the whole transaction back: the previous active
+   * snapshot and all prior evidence remain exactly as they were, and no
+   * partial activation is possible.
+   */
+  public activateSourceSnapshot(activation: SourceSnapshotActivation): SourceSnapshotActivationResult {
+    this.assertOpen();
+    requireNonNegativeInteger(activation.retrievedAt, 'retrievedAt');
+    requireNonNegativeInteger(activation.observedAt, 'observedAt');
+    requireNonNegativeInteger(activation.artifactBytes, 'artifactBytes');
+    if (typeof activation.sourceId !== 'string' || activation.sourceId.length === 0) {
+      throw new TypeError('[DESS] sourceId must be a non-empty string');
+    }
+    if (typeof activation.snapshotId !== 'string' || activation.snapshotId.length === 0) {
+      throw new TypeError('[DESS] snapshotId must be a non-empty string');
+    }
+    if (!/^[0-9a-f]{64}$/.test(activation.artifactSha256)) {
+      throw new TypeError('[DESS] artifactSha256 must be lowercase 64-character hex');
+    }
+    if (typeof activation.parserVersion !== 'string' || activation.parserVersion.length === 0) {
+      throw new TypeError('[DESS] parserVersion must be a non-empty string');
+    }
+    if (typeof activation.importerVersion !== 'string' || activation.importerVersion.length === 0) {
+      throw new TypeError('[DESS] importerVersion must be a non-empty string');
+    }
+    if (!EVIDENCE_LINEAGE_STATES.has(activation.lineageState)) {
+      throw new TypeError('[DESS] lineageState must be a typed EvidenceLineageState');
+    }
+    for (const count of [activation.parsedCount, activation.acceptedCount, activation.rejectedCount, activation.duplicateCount] as const) {
+      requireNonNegativeInteger(count, 'snapshot entry counts');
+    }
+    if (activation.entries.length !== activation.acceptedCount) {
+      throw new TypeError('[DESS] entries length must equal acceptedCount');
+    }
+    const seen = new Set<string>();
+    for (const entry of activation.entries) {
+      if (typeof entry.canonicalHostname !== 'string' || entry.canonicalHostname.length === 0) {
+        throw new TypeError('[DESS] evidence entry canonicalHostname must be a non-empty string');
+      }
+      if (typeof entry.registrableDomain !== 'string' || entry.registrableDomain.length === 0) {
+        throw new TypeError('[DESS] evidence entry registrableDomain must be a non-empty string');
+      }
+      if (!EVIDENCE_ENTRY_KINDS.has(entry.entryKind)) {
+        throw new TypeError('[DESS] evidence entry entryKind must be a typed SourceEntryKind');
+      }
+      if (entry.sourceFirstSeen != null && !Number.isSafeInteger(entry.sourceFirstSeen)) {
+        throw new TypeError('[DESS] evidence entry sourceFirstSeen must be an integer or null');
+      }
+      if (entry.sourceLastSeen != null && !Number.isSafeInteger(entry.sourceLastSeen)) {
+        throw new TypeError('[DESS] evidence entry sourceLastSeen must be an integer or null');
+      }
+      if (entry.providers !== null && entry.providers !== undefined) {
+        if (!Array.isArray(entry.providers) || entry.providers.some((p) => typeof p !== 'string' || p.length === 0)) {
+          throw new TypeError('[DESS] evidence entry providers must be null or a string[] of non-empty values');
+        }
+      }
+      if (seen.has(entry.canonicalHostname)) {
+        throw new TypeError(`[DESS] duplicate evidence entry for canonical hostname "${entry.canonicalHostname}"`);
+      }
+      seen.add(entry.canonicalHostname);
+    }
+
+    const hostnames = new Set(activation.entries.map((entry) => entry.canonicalHostname));
+    const apply = this.db.transaction((): SourceSnapshotActivationResult => {
+      const removedCount = this.withdrawAbsentSourceEvidence(activation.sourceId, hostnames);
+      const applied = this.applySourceEvidenceEntries(activation);
+      this.stmtDeactivateSourceSnapshots.run(activation.sourceId);
+      this.stmtInsertSourceSnapshot.run(
+        activation.snapshotId,
+        activation.sourceId,
+        activation.retrievedAt,
+        activation.artifactSha256,
+        activation.artifactBytes,
+        activation.parsedCount,
+        activation.acceptedCount,
+        activation.rejectedCount,
+        activation.duplicateCount,
+        activation.sourceGeneratedAt ?? null,
+        activation.parserVersion,
+        activation.importerVersion,
+      );
+      return { activated: true, removedCount, addedCount: applied.added, continuingCount: applied.continuing };
+    });
+    return apply();
+  }
+
+  /** The source's last-good (validated + activated) snapshot, or null. */
+  public getActiveSourceSnapshot(sourceId: string): SourceSnapshotRecord | null {
+    this.assertOpen();
+    const row = this.stmtSelectActiveSourceSnapshot.get(sourceId) as SourceSnapshotRow | undefined;
+    return row ? mapSnapshotRow(row) : null;
+  }
+
+  /** Recent snapshot attempts (any validation state), newest first. */
+  public listSourceSnapshots(sourceId: string, limit = 20): SourceSnapshotRecord[] {
+    this.assertOpen();
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new TypeError('[DESS] limit must be a positive integer');
+    }
+    const rows = this.stmtListSourceSnapshots.all(sourceId, limit) as SourceSnapshotRow[];
+    return rows.map(mapSnapshotRow);
+  }
+
+  /**
+   * Feed freshness for one source (§10 — deliberately separate from domain
+   * observation times and from source-provided per-domain timestamps):
+   *   NEVER_SYNCED — no successful snapshot exists;
+   *   DEGRADED     — the most recent attempt failed while a last-good
+   *                  snapshot remains available (never replaced or erased);
+   *   FRESH        — the last-good snapshot is no older than the window;
+   *   STALE        — a last-good snapshot exists but is older than the window.
+   */
+  public getSourceFreshness(sourceId: string, options: SourceFreshnessQueryOptions = {}): SourceFreshnessSnapshot {
+    this.assertOpen();
+    const now = options.nowMs ?? Date.now();
+    const window = options.freshnessWindowMs ?? DEFAULT_SOURCE_FRESHNESS_WINDOW_MS;
+    requireNonNegativeInteger(now, 'nowMs');
+    if (!Number.isInteger(window) || window <= 0) {
+      throw new TypeError('[DESS] freshnessWindowMs must be a positive integer (milliseconds)');
+    }
+    const latest = this.stmtSelectLatestSourceSnapshot.get(sourceId) as SourceSnapshotRow | undefined;
+    const lastGood = this.stmtSelectActiveSourceSnapshot.get(sourceId) as SourceSnapshotRow | undefined;
+
+    const lastAttemptFailed = latest !== undefined && latest.validation_state === 'failed';
+    if (lastGood === undefined) {
+      return {
+        sourceId,
+        state: 'NEVER_SYNCED',
+        lastAttemptedAt: latest ? Number(latest.retrieved_at) : null,
+        lastSuccessAt: null,
+        lastGoodAgeMs: null,
+        lastGoodSnapshotId: null,
+        lastGoodSha256: null,
+        lastAttemptFailed,
+      };
+    }
+    const lastSuccessAt = Number(lastGood.retrieved_at);
+    const age = now - lastSuccessAt;
+    const state: SourceFreshnessState = lastAttemptFailed
+      ? 'DEGRADED'
+      : age <= window
+        ? 'FRESH'
+        : 'STALE';
+    return {
+      sourceId,
+      state,
+      lastAttemptedAt: latest ? Number(latest.retrieved_at) : null,
+      lastSuccessAt,
+      lastGoodAgeMs: age,
+      lastGoodSnapshotId: lastGood.snapshot_id,
+      lastGoodSha256: lastGood.artifact_sha256,
+      lastAttemptFailed,
+    };
+  }
+
+  /** Count of evidence rows currently marked present for one source. */
+  public countCurrentSourceEvidence(sourceId: string): number {
+    this.assertOpen();
+    const row = this.stmtCountCurrentSourceEvidence.get(sourceId) as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  /** Hostnames currently marked present for one source (withdrawal diffing). */
+  public listCurrentSourceHostnames(sourceId: string): string[] {
+    this.assertOpen();
+    const rows = this.stmtSelectCurrentSourceEvidenceHostnames.all(sourceId) as { canonical_hostname: string }[];
+    return rows.map((row) => row.canonical_hostname);
+  }
+
+  /** Current-view (present_in_current = 1) evidence rows for one source. */
+  public getCurrentSourceEvidence(sourceId: string): SourceDomainEvidenceRecord[] {
+    this.assertOpen();
+    const rows = this.stmtSelectCurrentSourceEvidence.all(sourceId) as SourceEvidenceRow[];
+    return rows.map(mapEvidenceRow);
+  }
+
+  /** ALL historical evidence versions for one hostname (withdrawals included). */
+  public getDomainSourceEvidence(hostname: string): SourceDomainEvidenceRecord[] {
+    this.assertOpen();
+    if (typeof hostname !== 'string' || hostname.length === 0) {
+      throw new TypeError('[DESS] hostname must be a non-empty string');
+    }
+    const rows = this.stmtSelectSourceEvidenceByHostname.all(hostname) as SourceEvidenceRow[];
+    return rows.map(mapEvidenceRow);
+  }
+
+  /**
+   * Withdrawal marking inside the activation transaction: every current row
+   * of this source whose hostname is absent from the new snapshot is marked
+   * present_in_current = 0. Rows are NEVER deleted — history is immutable.
+   */
+  private withdrawAbsentSourceEvidence(sourceId: string, presentHostnames: ReadonlySet<string>): number {
+    const current = this.stmtSelectCurrentSourceEvidenceHostnames.all(sourceId) as { canonical_hostname: string }[];
+    let removed = 0;
+    for (const row of current) {
+      if (!presentHostnames.has(row.canonical_hostname)) {
+        removed += this.stmtWithdrawSourceEvidence.run(sourceId, row.canonical_hostname).changes;
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * Evidence application inside the activation transaction: continuing
+   * hostnames refresh their current row (dess_last_observed moves forward;
+   * dess_first_observed and source_first_seen are preserved; source_last_seen
+   * updates only when the new snapshot provides one), everything else becomes
+   * a brand-new observation row (reappearance = new version, never a rewrite).
+   */
+  private applySourceEvidenceEntries(activation: SourceSnapshotActivation): { added: number; continuing: number } {
+    let added = 0;
+    let continuing = 0;
+    for (const entry of activation.entries) {
+      const existing = this.stmtSelectCurrentSourceEvidenceRow.get(
+        activation.sourceId,
+        entry.canonicalHostname,
+      ) as { id: number } | undefined;
+      if (existing) {
+        this.stmtRefreshSourceEvidence.run(
+          activation.snapshotId,
+          entry.sourceLastSeen ?? null,
+          activation.observedAt,
+          entry.providers == null ? null : JSON.stringify([...entry.providers]),
+          existing.id,
+        );
+        continuing += 1;
+      } else {
+        this.stmtInsertSourceEvidence.run(
+          entry.canonicalHostname,
+          entry.registrableDomain,
+          activation.sourceId,
+          activation.snapshotId,
+          entry.sourceFirstSeen ?? null,
+          entry.sourceLastSeen ?? null,
+          activation.observedAt,
+          activation.observedAt,
+          entry.entryKind,
+          activation.lineageState,
+          entry.providers == null ? null : JSON.stringify([...entry.providers]),
+        );
+        added += 1;
+      }
+    }
+    return { added, continuing };
+  }
+
   private prepareStatements(): void {
     this.stmtInsertBlockedDomain = this.db.prepare(
       'INSERT OR IGNORE INTO blocked_domains (domain, source, added_at) VALUES (?, ?, ?)',
@@ -3216,6 +3784,80 @@ export class LocalStore {
     );
     this.stmtPurgeVelocityMxIpObservations = this.db.prepare(
       'DELETE FROM velocity_mxip_observations WHERE observed_at <= ?',
+    );
+
+    /* Phase 6B: provenance-aware intelligence evidence ledger. Snapshot
+     * inserts are single statements; activation runs inside the transaction
+     * opened by activateSourceSnapshot(). source_generated_at stays in RAW
+     * source units (never converted); failed snapshots always carry a
+     * sanitized diagnostics line and activated = 0. */
+    this.stmtInsertSourceSnapshot = this.db.prepare(`
+      INSERT INTO source_snapshots (
+        snapshot_id, source_id, retrieved_at, validation_state, artifact_sha256, artifact_bytes,
+        parsed_count, accepted_count, rejected_count, duplicate_count, source_generated_at,
+        parser_version, importer_version, diagnostics, activated
+      ) VALUES (?, ?, ?, 'validated', ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1)
+    `);
+    this.stmtInsertFailedSourceSnapshot = this.db.prepare(`
+      INSERT INTO source_snapshots (
+        snapshot_id, source_id, retrieved_at, validation_state, artifact_sha256, artifact_bytes,
+        parsed_count, accepted_count, rejected_count, duplicate_count, source_generated_at,
+        parser_version, importer_version, diagnostics, activated
+      ) VALUES (?, ?, ?, 'failed', ?, ?, ?, 0, ?, 0, ?, ?, ?, ?, 0)
+    `);
+    this.stmtDeactivateSourceSnapshots = this.db.prepare(
+      'UPDATE source_snapshots SET activated = 0 WHERE source_id = ? AND activated = 1',
+    );
+    this.stmtSelectActiveSourceSnapshot = this.db.prepare(
+      `SELECT * FROM source_snapshots
+       WHERE source_id = ? AND validation_state = 'validated' AND activated = 1
+       ORDER BY retrieved_at DESC, rowid DESC LIMIT 1`,
+    );
+    this.stmtSelectLatestSourceSnapshot = this.db.prepare(
+      'SELECT * FROM source_snapshots WHERE source_id = ? ORDER BY retrieved_at DESC, rowid DESC LIMIT 1',
+    );
+    this.stmtListSourceSnapshots = this.db.prepare(
+      'SELECT * FROM source_snapshots WHERE source_id = ? ORDER BY retrieved_at DESC, rowid DESC LIMIT ?',
+    );
+    /* Evidence application. The refresh arm preserves dess_first_observed and
+     * source_first_seen (earliest truth), moves dess_last_observed forward,
+     * and updates source_last_seen ONLY when the new snapshot provides one
+     * (COALESCE) — a timestamp-less snapshot never erases a prior
+     * source-provided value. present_in_current stays 1 for refreshes. */
+    this.stmtInsertSourceEvidence = this.db.prepare(`
+      INSERT INTO source_domain_evidence (
+        canonical_hostname, registrable_domain, source_id, snapshot_id,
+        source_first_seen, source_last_seen, dess_first_observed, dess_last_observed,
+        entry_kind, lineage_state, present_in_current, providers
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+    `);
+    this.stmtRefreshSourceEvidence = this.db.prepare(`
+      UPDATE source_domain_evidence
+      SET snapshot_id = ?,
+          source_last_seen = COALESCE(?, source_last_seen),
+          dess_last_observed = ?,
+          providers = ?,
+          present_in_current = 1
+      WHERE rowid = ?
+    `);
+    /* Withdrawal = mark absent; rows are never deleted. */
+    this.stmtWithdrawSourceEvidence = this.db.prepare(
+      'UPDATE source_domain_evidence SET present_in_current = 0 WHERE source_id = ? AND canonical_hostname = ? AND present_in_current = 1',
+    );
+    this.stmtSelectCurrentSourceEvidenceRow = this.db.prepare(
+      'SELECT rowid AS id FROM source_domain_evidence WHERE source_id = ? AND canonical_hostname = ? AND present_in_current = 1 LIMIT 1',
+    );
+    this.stmtSelectCurrentSourceEvidenceHostnames = this.db.prepare(
+      'SELECT canonical_hostname FROM source_domain_evidence WHERE source_id = ? AND present_in_current = 1 ORDER BY canonical_hostname ASC',
+    );
+    this.stmtCountCurrentSourceEvidence = this.db.prepare(
+      'SELECT COUNT(*) AS n FROM source_domain_evidence WHERE source_id = ? AND present_in_current = 1',
+    );
+    this.stmtSelectSourceEvidenceByHostname = this.db.prepare(
+      'SELECT rowid AS id, * FROM source_domain_evidence WHERE canonical_hostname = ? ORDER BY dess_first_observed ASC, rowid ASC',
+    );
+    this.stmtSelectCurrentSourceEvidence = this.db.prepare(
+      'SELECT rowid AS id, * FROM source_domain_evidence WHERE source_id = ? AND present_in_current = 1 ORDER BY canonical_hostname ASC',
     );
   }
 

@@ -23,11 +23,13 @@ const EXPECTED_TABLES = [
   'domain_intelligence',
   'intelligence_source_syncs',
   'intelligence_sources',
+  'source_domain_evidence', // Phase 6B: provenance evidence ledger (append-only history)
+  'source_snapshots', // Phase 6B: validated/failed snapshot ledger
   'temporary_restrictions',
   'velocity_domain_observations',
   'velocity_mxip_observations',
   'verification_logs',
-]; // Phase 5C + Phase 5F-A + Phase 5F-C additions included; kept alphabetically sorted (test sorts the DB side).
+]; // Phase 5C + Phase 5F-A + Phase 5F-C + Phase 6B additions included; kept alphabetically sorted (test sorts the DB side).
 
 const EXPECTED_INDEXES = [
   'idx_intelligence_asn_expires_at',
@@ -35,6 +37,11 @@ const EXPECTED_INDEXES = [
   'idx_intelligence_status',
   'idx_logs_domain_time',
   'idx_logs_mxip_time',
+  'idx_source_evidence_hostname', // Phase 6B: per-host history lookup
+  'idx_source_evidence_identity', // Phase 6B: one observation version per (source, snapshot, host)
+  'idx_source_evidence_source_current', // Phase 6B: current-view scans + withdrawal diffing
+  'idx_source_snapshots_source_activated', // Phase 6B: exactly-one-active lookup
+  'idx_source_snapshots_source_time', // Phase 6B: newest-attempt lookup
   'idx_source_syncs_source_time',
   'idx_temp_restrictions_active_subject',
   'idx_temp_restrictions_expires_at',
@@ -42,7 +49,7 @@ const EXPECTED_INDEXES = [
   'idx_velocity_domain_window',
   'idx_velocity_mxip_subject',
   'idx_velocity_mxip_window',
-]; // Phase 5C + Phase 5F-A + Phase 5F-C additions included; kept alphabetically sorted (test sorts the DB side).
+]; // Phase 5C + Phase 5F-A + Phase 5F-C + Phase 6B additions included; kept alphabetically sorted (test sorts the DB side).
 
 let tempDir = '';
 
@@ -73,7 +80,7 @@ describe('LocalStore — initialization & schema', () => {
     expect(store.isClosed()).toBe(true);
   });
 
-  it('auto-creates the five EX-21 tables plus the Phase 5C/5F-A tables with the exact columns', () => {
+  it('auto-creates the five EX-21 tables plus the Phase 5C/5F-A/6B tables with the exact columns', () => {
     makeStore().close();
     const raw = inspectDatabase(dbPath());
     const tables = (
@@ -98,7 +105,7 @@ describe('LocalStore — initialization & schema', () => {
     raw.close();
   });
 
-  it('creates exactly the blueprint + Phase 5C/5F-A indexes and no extra user objects', () => {
+  it('creates exactly the blueprint + Phase 5C/5F-A/6B indexes and no extra user objects', () => {
     makeStore().close();
     const raw = inspectDatabase(dbPath());
     const indexes = (

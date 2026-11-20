@@ -367,6 +367,8 @@ describe('Phase 5F-D — persistence and restart (§8.14)', () => {
           'domain_intelligence',
           'intelligence_source_syncs',
           'intelligence_sources',
+          'source_domain_evidence',
+          'source_snapshots',
           'temporary_restrictions',
           'velocity_domain_observations',
           'velocity_mxip_observations',
