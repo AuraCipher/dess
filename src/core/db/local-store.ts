@@ -1992,6 +1992,9 @@ export class LocalStore {
   private stmtCountCurrentSourceEvidence!: Database.Statement;
   private stmtSelectSourceEvidenceByHostname!: Database.Statement;
   private stmtSelectCurrentSourceEvidence!: Database.Statement;
+  /* Phase 6D: read-only reconciliation queries (no evidence mutation). */
+  private stmtSelectSourceSnapshotById!: Database.Statement;
+  private stmtSelectAllSourceEvidenceHostnames!: Database.Statement;
 
   /* Phase 6C: DESS-owned candidate-domain assessments (§8.18). */
   private stmtInsertDomainAssessment!: Database.Statement;
@@ -3851,6 +3854,20 @@ export class LocalStore {
     return row ? mapSnapshotRow(row) : null;
   }
 
+  /**
+   * Phase 6D read-only lookup: one snapshot by ID, including inactive/failed
+   * history. Evidence rows reference their recorded snapshot; callers can
+   * preserve retrieval time and artifact hash without rewriting anything.
+   */
+  public getSourceSnapshot(snapshotId: string): SourceSnapshotRecord | null {
+    this.assertOpen();
+    if (typeof snapshotId !== 'string' || snapshotId.length === 0) {
+      throw new TypeError('[DESS] snapshotId must be a non-empty string');
+    }
+    const row = this.stmtSelectSourceSnapshotById.get(snapshotId) as SourceSnapshotRow | undefined;
+    return row ? mapSnapshotRow(row) : null;
+  }
+
   /** Recent snapshot attempts (any validation state), newest first. */
   public listSourceSnapshots(sourceId: string, limit = 20): SourceSnapshotRecord[] {
     this.assertOpen();
@@ -3924,6 +3941,23 @@ export class LocalStore {
   public listCurrentSourceHostnames(sourceId: string): string[] {
     this.assertOpen();
     const rows = this.stmtSelectCurrentSourceEvidenceHostnames.all(sourceId) as { canonical_hostname: string }[];
+    return rows.map((row) => row.canonical_hostname);
+  }
+
+  /**
+   * Phase 6D read-only hostname listing. `includeWithdrawn = false` returns
+   * the current view; `true` returns every distinct hostname ever observed for
+   * the source. This is a projection only: no evidence row is modified.
+   */
+  public listSourceEvidenceHostnames(sourceId: string, includeWithdrawn = false): string[] {
+    this.assertOpen();
+    if (typeof includeWithdrawn !== 'boolean') {
+      throw new TypeError('[DESS] includeWithdrawn must be a boolean');
+    }
+    if (!includeWithdrawn) return this.listCurrentSourceHostnames(sourceId);
+    const rows = this.stmtSelectAllSourceEvidenceHostnames.all(sourceId) as {
+      canonical_hostname: string;
+    }[];
     return rows.map((row) => row.canonical_hostname);
   }
 
@@ -4552,6 +4586,12 @@ export class LocalStore {
     );
     this.stmtSelectCurrentSourceEvidence = this.db.prepare(
       'SELECT rowid AS id, * FROM source_domain_evidence WHERE source_id = ? AND present_in_current = 1 ORDER BY canonical_hostname ASC',
+    );
+    this.stmtSelectSourceSnapshotById = this.db.prepare(
+      'SELECT * FROM source_snapshots WHERE snapshot_id = ?',
+    );
+    this.stmtSelectAllSourceEvidenceHostnames = this.db.prepare(
+      'SELECT DISTINCT canonical_hostname FROM source_domain_evidence WHERE source_id = ? ORDER BY canonical_hostname ASC',
     );
 
     /* Phase 6C: assessments are APPEND-ONLY evidence. classification_state is

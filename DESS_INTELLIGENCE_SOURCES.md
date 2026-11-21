@@ -4,9 +4,9 @@
 **Scope:** source research, license verification, provenance/lineage analysis and documentation ONLY.
 **Non-goals (binding for this phase):** no feed ingestion, no `intelligence_sources` rows in the live database, no seed-list content, no scoring or outcome changes, no permanent automatic classification, no network calls in the verification path, no scheduled synchronization, no new dependencies, no API endpoints.
 
-Related records: `DESS_DECISIONS.md` §5.4 (IC-04 protocol), §8.12 item A (CONFIRMED_DISPOSABLE registry seam — prepared, DISABLED), §8.16 (Phase 6A decision record), §8.17 (Phase 6B implemented ingestion), OD-02, OD-03.
+Related records: `DESS_DECISIONS.md` §5.4 (IC-04 protocol), §8.12 item A (CONFIRMED_DISPOSABLE registry seam — prepared, DISABLED), §8.16 (Phase 6A decision record), §8.17 (Phase 6B implemented ingestion), §8.18 (Phase 6C implemented assessment), §8.19 (Phase 6D read-only reconciliation), OD-02, OD-03.
 
-**Phase 6B implementation (2026-11-20):** this document remains the Phase 6A qualification evidence record. Section 9 (added by Phase 6B) documents the **implemented** controlled-ingestion subsystem and provenance evidence ledger. It integrates only the two pre-qualified sources below (`DESS-SRC-002` primary, `DESS-SRC-003` supporting-only), changes no classification or enforcement policy, and leaves OD-02/OD-03 **OPEN**.
+**Phase 6B implementation (2026-11-20):** this document remains the Phase 6A qualification evidence record. Section 9 (added by Phase 6B) documents the **implemented** controlled-ingestion subsystem and provenance evidence ledger. It integrates only the two pre-qualified sources below (`DESS-SRC-002` primary, `DESS-SRC-003` supporting-only), changes no classification or enforcement policy, and leaves OD-02/OD-03 **OPEN**. Section 10 (Phase 6C) documents the implemented DESS-owned infrastructure assessment model; section 11 (Phase 6D) documents the read-only reconciliation and classification-readiness report that consumes persisted evidence only.
 
 ---
 
@@ -554,3 +554,146 @@ Infrastructure observation answers "what mail behavior is visible now", not "is 
 - SMTP probing can be blocked, greylisted or silently dropped; uncertainty is preserved rather than resolved by guessing.
 - Feed provenance is only as good as the snapshots that were activated; imported claims and DESS observations are deliberately not merged into a single truth.
 - Withdrawn entries are excluded from active candidate selection in this phase; historical reassessment of withdrawn rows is not exposed through the CLI.
+
+## 11. Phase 6D — read-only intelligence evidence reconciliation and classification readiness (2026-11-20)
+
+Phase 6D adds a **read-only reconciliation layer** on top of the Phase 6B evidence ledger (§9) and the Phase 6C assessment ledger (§10). It answers a narrower question than classification: *what does persisted evidence currently say about one exact hostname, what no longer says it, what did DESS itself observe, what remains unknown, and why can no classification be derived?* It produces a versioned report; it produces no new evidence, no source claim, no observation and no classification. The implementation is recorded in `DESS_DECISIONS.md` §8.19.
+
+Report versions: `dess-intel-reconcile-report/1` (output shape), `dess-intel-reconcile-policy/1` (interpretation policy), `dess-intel-reconcile/1` (implementation). Operational windows: source freshness 72 h, assessment freshness 24 h — both inherited from §9/§10 and both **operational only**.
+
+### 11.1 Boundary and non-goals
+
+The subsystem (`src/core/reconcile/`, `npm run reconcile:intel`) is a pure reader. It:
+
+- consumes **only persisted** source snapshots/evidence, the typed source registry (roles, qualifications, lineage), and DESS-owned assessment history;
+- performs **no** network request, DNS lookup, SMTP probe, feed synchronization, import, verification or assessment;
+- writes **no** evidence, creates **no** reconciliation table, and does not cache evidence in memory across calls (fresh committed reads per invocation; cross-instance visibility is preserved);
+- is never invoked automatically — no scheduler, startup hook, background timer, public API, HTTP route or verification-path integration;
+- does not import, duplicate or wrap the DNS/SMTP/import/verification implementations; it reads their persisted results;
+- changes no permanent blocklist/allowlist, MX list, temporary restriction, score, outcome or `disposableRegistry` configuration.
+
+Two read-only `LocalStore` projections support historical reads: `getSourceSnapshot(snapshotId)` (one snapshot by ID, including inactive history) and `listSourceEvidenceHostnames(sourceId, includeWithdrawn?)` (current view or every distinct persisted hostname). No schema change was needed.
+
+### 11.2 Exact identity and provenance preservation
+
+Reconciliation is always for **one exact canonical hostname**. The PSL registrable domain is retained as metadata only; a claim is never inherited from a parent, sibling or wildcard, and parent/child hostnames remain separate results. Where provenance exists it is reported verbatim from persistence:
+
+- snapshot ID, DESS retrieval time, validation state, artifact SHA-256 and byte size, parsed/accepted/rejected/duplicate counts;
+- **RAW** source timestamps in their original units (FakeFilter epoch seconds stay seconds; Source C remains timestamp-less) alongside DESS observation times in epoch milliseconds;
+- parser/importer versions and the activated flag;
+- source identity, role, qualification, classification support and enforcement eligibility;
+- typed lineage state and the registry's pairwise independence assessments.
+
+One source identity counts **once**, regardless of how many snapshots it has contributed. Multiple snapshots are versions of the same source, never independent confirmations.
+
+### 11.3 Per-source claim states and precedence
+
+Each selected source receives exactly one claim state for the exact hostname. Availability is evaluated **before** any claim may be called current:
+
+| State | Meaning |
+|---|---|
+| `SOURCE_NEVER_SYNCED` | The source has no successfully activated snapshot; no claim can be evaluated. |
+| `SOURCE_DEGRADED` | The latest sync failed (last-good preserved) **or** a current-view evidence row references a snapshot other than the active one (inconsistent ledger). Never treated as a withdrawal. |
+| `SOURCE_STALE` | Last-good snapshot exists but is older than the 72 h operational window; its evidence is historical, not current. |
+| `CURRENT_CLAIM` | Fresh source, active snapshot present, and the hostname is currently listed in that active snapshot. |
+| `WITHDRAWN_CLAIM` | The hostname has persisted history but is absent from the last-good snapshot. |
+| `NEVER_LISTED` | The source is fresh and has no persisted history for the hostname. |
+
+Precedence: `SOURCE_NEVER_SYNCED` > ledger inconsistency / `SOURCE_DEGRADED` > `SOURCE_STALE` > `CURRENT_CLAIM` > `WITHDRAWN_CLAIM` > `NEVER_LISTED`.
+
+Consequences enforced by tests:
+
+- a **failed sync is never a withdrawal** — last-good current evidence is retained and only the availability state changes;
+- an empty history means "never listed", which is neutral; it is never suspicion and never implied disposability;
+- withdrawal preserves the last-listed snapshot reference and observation times; the **exact withdrawal activation time is not persisted**;
+- a current-view row that does not match the active snapshot is reported as an inconsistent ledger and excluded from current claims rather than guessed at;
+- only a fresh, successful source with an active snapshot can yield `CURRENT_CLAIM`.
+
+### 11.4 Evidence-summary categories
+
+Each reconciled hostname receives exactly one coarse category, always accompanied by the per-source detail:
+
+| Category | Meaning |
+|---|---|
+| `NO_SOURCE_EVIDENCE` | Queryable sources responded but none has any persisted episode for the exact hostname. Neutral absence. |
+| `CURRENT_SOURCE_CANDIDATE` | At least one source currently claims the exact hostname in a fresh active snapshot, with no historical-only dimension present. |
+| `HISTORICAL_SOURCE_EVIDENCE_ONLY` | Only historical evidence exists (withdrawn episode, stale/degraded current evidence, or otherwise non-current rows). |
+| `MIXED_CURRENT_AND_HISTORICAL_EVIDENCE` | At least one current claim coexists with historical evidence (withdrawal, reappearance, or stale/degraded source history). |
+| `SOURCE_EVIDENCE_UNAVAILABLE` | No selected source has ever synced and no persisted episode exists; the evidence state itself is unavailable. |
+
+### 11.5 Independence and lineage
+
+Independence is derived from the **registry**, never from feed count:
+
+- `DESS-SRC-002` (FakeFilter) remains PRIMARY/QUALIFIED; `DESS-SRC-003` (Source C) remains SUPPORTING_ONLY;
+- the measured FakeFilter↔Source C relationship is `POTENTIAL_CORRELATION`; pairwise results report `countsAsIndependentConfirmation: false`;
+- independent corroboration is reported as established only when at least two **distinct** source identities currently claim the exact hostname and **every** current pair is `INDEPENDENT` — under the current source set this is deliberately never true;
+- snapshots, repeated episodes and same-source reappearances never add an independent source identity;
+- a current claim from one source does not become stronger because another source never listed the hostname.
+
+### 11.6 Conservative interpretation of DESS observations
+
+DESS observations remain a **separate dimension** from source claims and are interpreted conservatively:
+
+| Reconciled state | Interpretation |
+|---|---|
+| `MX_PRESENT` | Mail routing exists. Legitimate services also publish MX records; not disposability evidence. |
+| `A_RECORD_FALLBACK_ONLY` | RFC 5321 implicit MX via A record — the **same** mail-infrastructure family as MX; not disposability evidence. |
+| `NULL_MX` | The domain publishes no mail acceptance; this does not establish disposability. |
+| `NO_MAIL_INFRASTRUCTURE` | No current MX/A was observed; absence can be temporary and does not establish disposability. |
+| `UNKNOWN` | DNS was unavailable/indeterminate (or no successful assessment exists); uncertainty is never read as absence. |
+
+Additional rules:
+
+- SPF/DMARC absence is recorded as a DNS-hygiene observation, never as disposability evidence;
+- ASN unavailability produces no ASN interpretation and no invented risk registry;
+- catch-all is tri-state: `CONFIRMED` (supporting evidence only, never independent proof), `NOT_CONFIRMED`, `UNAVAILABLE` (uncertainty preserved) or `NOT_ATTEMPTED` (an explicit gap);
+- every observation summary carries `disposabilityInference: 'NONE'` and `classificationState: 'NOT_CLASSIFIED'` structurally;
+- an observation is **current** only when the latest assessment succeeded and is within the 24 h operational freshness window; stale or failed assessments remain visible history and are never promoted to current.
+
+### 11.7 Temporal history and freshness
+
+Reconciliation preserves time instead of flattening it:
+
+- source evidence is reported as ordered episodes (first/last DESS observation, RAW source first/last seen, entry kind, snapshot reference, presence);
+- withdrawals and reappearances are counted and retained; a reappearance creates a new episode and never rewrites the withdrawn one;
+- assessment history is ordered, and deterministic change codes record transitions (mail infrastructure appeared/disappeared, Null MX appeared/cleared, A-fallback appeared/cleared, SPF/DMARC appeared/disappeared, catch-all confirmed/not confirmed, DNS unavailable/recovered, assessment failed/recovered);
+- source freshness and assessment freshness are reported separately from source timestamps and from each other;
+- bounded history is explicit: assessment history defaults to 20 rows (max 100) and truncation is reported; a continuously listed source episode keeps its latest snapshot reference, so intermediate snapshot IDs are not retained.
+
+### 11.8 Evidence gaps and classification readiness
+
+Gaps are deterministic reason codes with fixed explanations, grouped into four dimensions: source claim, source freshness, DESS observation, interpretation. They cover, among others: `SOURCE_NEVER_SYNCED`, `SOURCE_STALE`, `SOURCE_DEGRADED`, `CURRENT_EVIDENCE_SNAPSHOT_MISMATCH`, `SOURCE_WITHDRAWAL_OBSERVED`, `SOURCE_NEVER_LISTED`, `NO_CURRENT_SOURCE_CLAIM`, `NO_SOURCE_EVIDENCE`, `SOURCE_EVIDENCE_UNAVAILABLE`, `SINGLE_SOURCE_EVIDENCE_ONLY`, `INDEPENDENT_CORROBORATION_NOT_ESTABLISHED`, `NO_DESS_ASSESSMENT`, `DESS_ASSESSMENT_STALE`, `DESS_ASSESSMENT_FAILED`, `DESS_DNS_UNAVAILABLE`, `DESS_PARTIAL_OBSERVATION`, `DESS_ASN_DATABASE_UNAVAILABLE`, `SMTP_NOT_PROBED`, `SMTP_UNAVAILABLE`, `WITHDRAWAL_TIME_NOT_PERSISTED`, `INTERMEDIATE_SNAPSHOT_HISTORY_NOT_RETAINED` and `DESS_ASSESSMENT_HISTORY_TRUNCATED`. Absence of evidence is stated as a limitation, never as suspicion.
+
+Classification readiness is always:
+
+- `state: 'UNAVAILABLE'`, `classificationState: 'NOT_CLASSIFIED'`, `permanentClassificationEnabled: false`;
+- accompanied by **all applicable** reasons from `INSUFFICIENT_EVIDENCE`, `STALE_EVIDENCE`, `CONFLICTED_EVIDENCE`, `INDEPENDENT_CORROBORATION_NOT_ESTABLISHED`, `PERMANENT_CLASSIFICATION_DISABLED`, each with an explanation.
+
+`CONFLICTED_EVIDENCE` has a narrow, explicit meaning: at least one source currently claims the exact hostname while a **different** source has an actual withdrawn episode. A same-source reappearance (current claim plus older withdrawn episode) is a temporal fact, not a conflict; a never-listed source is not a conflict either.
+
+### 11.9 Operator CLI and read-only guarantees
+
+```
+npm run reconcile:intel -- [--source fakefilter|sourcec|all] [--domain <exact-hostname>]
+                            [--limit N] [--include-withdrawn] [--status] [--json] [--db <path>]
+```
+
+- explicit operator execution only; no scheduler, startup hook, API or verification-path call;
+- `--domain` reconciles exactly one hostname (even one never listed) and cannot be combined with `--limit`;
+- batch selection unions the selected sources' persisted hostnames, sorts them lexicographically, applies the bounded limit (default 25, max 500) and reports `availableCount`/`selectedCount`/`truncatedCount` — truncation is never silent;
+- `--include-withdrawn` includes hostnames that exist only in withdrawn history; without it only the current view is selected;
+- `--status` prints source and assessment status plus classification readiness without reconciling hostnames, and cannot be combined with `--domain`/`--limit`/`--include-withdrawn`;
+- `--json` emits the versioned machine-readable report; exit codes are `0` report generated, `2` usage error, `1` unexpected failure.
+
+Read-only guarantees were verified structurally and by tests: every table (including enforcement tables) is byte-for-byte unchanged across reconciliation and status runs; no reconciliation table is created; a second store instance sees newly committed assessments without any cache; no network/DNS/SMTP/sync path exists in the module; `CONFIRMED_DISPOSABLE` appears nowhere in the report, and no `isDisposable`/`confirmedDisposable`/`permanentlyBlock`/numeric-confidence field exists.
+
+### 11.10 Residual limitations
+
+- A reconciliation report describes the persisted evidence at one point in time; it is not a classification and cannot prove or disprove disposability.
+- The exact withdrawal activation time is not persisted, and intermediate snapshot IDs for a continuously listed episode are not retained.
+- Source evidence is only as complete as the activated snapshots; a degraded source's last-good evidence is reported as historical, not current.
+- Assessment history is bounded for reporting; older transitions are not loaded, and truncation is stated explicitly.
+- The 72 h / 24 h freshness windows are operational defaults, not calibration and not enforcement.
+- FakeFilter↔Source C remains `POTENTIAL_CORRELATION`; full independent corroboration is not established from the current public source set.
+- Permanent classification stays DISABLED, OD-02/OD-03 remain OPEN, and no report value feeds scoring, restrictions, permanent lists or verification outcomes.

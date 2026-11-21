@@ -25,6 +25,7 @@
     "seed:mx": "tsx scripts/seed-mx-intel.ts",
     "sync:intel": "tsx scripts/sync-intelligence.ts",
     "verify:intel": "tsx scripts/verify-intelligence.ts",
+    "reconcile:intel": "tsx scripts/reconcile-intelligence.ts",
     "test": "vitest run"
   },
   "dependencies": {
