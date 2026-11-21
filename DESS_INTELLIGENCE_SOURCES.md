@@ -4,9 +4,9 @@
 **Scope:** source research, license verification, provenance/lineage analysis and documentation ONLY.
 **Non-goals (binding for this phase):** no feed ingestion, no `intelligence_sources` rows in the live database, no seed-list content, no scoring or outcome changes, no permanent automatic classification, no network calls in the verification path, no scheduled synchronization, no new dependencies, no API endpoints.
 
-Related records: `DESS_DECISIONS.md` §5.4 (IC-04 protocol), §8.12 item A (CONFIRMED_DISPOSABLE registry seam — prepared, DISABLED), §8.16 (Phase 6A decision record), §8.17 (Phase 6B implemented ingestion), §8.18 (Phase 6C implemented assessment), §8.19 (Phase 6D read-only reconciliation), OD-02, OD-03.
+Related records: `DESS_DECISIONS.md` §5.4 (IC-04 protocol), §8.12 item A (CONFIRMED_DISPOSABLE registry seam — prepared, DISABLED), §8.16 (Phase 6A decision record), §8.17 (Phase 6B implemented ingestion), §8.18 (Phase 6C implemented assessment), §8.19 (Phase 6D read-only reconciliation), §8.20 (Phase 6E candidate assessment), OD-02, OD-03.
 
-**Phase 6B implementation (2026-11-20):** this document remains the Phase 6A qualification evidence record. Section 9 (added by Phase 6B) documents the **implemented** controlled-ingestion subsystem and provenance evidence ledger. It integrates only the two pre-qualified sources below (`DESS-SRC-002` primary, `DESS-SRC-003` supporting-only), changes no classification or enforcement policy, and leaves OD-02/OD-03 **OPEN**. Section 10 (Phase 6C) documents the implemented DESS-owned infrastructure assessment model; section 11 (Phase 6D) documents the read-only reconciliation and classification-readiness report that consumes persisted evidence only.
+**Phase 6B implementation (2026-11-20):** this document remains the Phase 6A qualification evidence record. Section 9 (added by Phase 6B) documents the **implemented** controlled-ingestion subsystem and provenance evidence ledger. It integrates only the two pre-qualified sources below (`DESS-SRC-002` primary, `DESS-SRC-003` supporting-only), changes no classification or enforcement policy, and leaves OD-02/OD-03 **OPEN**. Section 10 (Phase 6C) documents the implemented DESS-owned infrastructure assessment model; section 11 (Phase 6D) documents the read-only reconciliation and classification-readiness report that consumes persisted evidence only; section 12 (Phase 6E) documents the independent-source candidate assessment (Castle and alternatives) and leaves ingestion/classification/enforcement unchanged.
 
 ---
 
@@ -697,3 +697,269 @@ Read-only guarantees were verified structurally and by tests: every table (inclu
 - The 72 h / 24 h freshness windows are operational defaults, not calibration and not enforcement.
 - FakeFilter↔Source C remains `POTENTIAL_CORRELATION`; full independent corroboration is not established from the current public source set.
 - Permanent classification stays DISABLED, OD-02/OD-03 remain OPEN, and no report value feeds scoring, restrictions, permanent lists or verification outcomes.
+
+---
+
+## 12. Phase 6E — independent disposable-email intelligence source qualification and candidate assessment (2026-11-21)
+
+Documentation-only candidate-assessment phase. No source was added to the production registry, no feed was ingested, no snapshot or evidence row was modified, no assessment candidate was changed, and no classification, scoring, restriction, blocklist, allowlist or verification outcome was touched. All downloaded artifacts, clones and analysis scripts remained under `/tmp/opencode/phase6e`; no dataset is committed. OD-02/OD-03 remain **OPEN** and permanent automatic classification remains **DISABLED**.
+
+### 12.1 Audit method, retrieval and comparison anchors
+
+- Repository: `/home/hasan/flux/dess`, branch `main`, clean tree, HEAD `7e2366de63af84a498f7d30b9b0c86aa678b0057`; zero Git remotes; immutable blueprint MD5 `ea6d7108586a5bb0e4d6c7928a10fd3e` verified before and after.
+- Castle evidence retrieved `2026-11-21T15:00:20Z`: README, `LICENSE` and `disposable-email-domains.txt` from `castle/disposable-email-domains` (`master`). Repository metadata, tree and issue state were retrieved through the GitHub API; the full Git history was cloned outside the repository.
+- FakeFilter and Source C comparison artifacts retrieved `2026-11-21T15:00:51Z`. Their exact bytes and SHA-256 values are identical to the Phase 6B persisted snapshot identities: FakeFilter `641,589` bytes / `c9c84404c837362fc99b722386eefd1122cab408f38710e1831014b4229b4d94` / 4,786 hosts; Source C `150,949` bytes / `d0ee73b42a7e8fc7aa679b39e7e661244a6d3e09bc7e2235901614706e540ae8` / 10,400 entries.
+- The Phase 6A Source A snapshot was recovered from commit `e417abad79a74e3685f0359e6a7ac2f1ae8aa25c` (2026-11-15). Its `domains.txt` is `1,749,967` bytes / `5c2bc87fa47998167b22713ea1ac2528e05353211742300a04279e8a70632f1e` / 108,547 entries; its `domains_source_map.txt` is `13,611,789` bytes / `fdfa71fab86bf4e650272add416bb31a80378fed480e61a84a3548f7ed9dbe13`. Both match the Phase 6A registered hashes.
+- No production source-ledger database exists on this audit host; only a two-domain Source C fixture database was present. The comparison is therefore anchored to re-retrieved artifacts that are byte-identical to the recorded Phase 6B snapshots, not to a live production ledger. No persisted snapshot was modified.
+- Overlap was computed with a deterministic script using DESS's own `validateSourceHostname`, `parseFakeFilterV2` and `parseSourceCConf` implementations. Exact canonical hostnames were compared; no parent/child, sibling, wildcard or registrable-domain widening was used.
+
+### 12.2 Additive candidate-assessment vocabulary (documentation only)
+
+The Phase 6D lineage enum in `src/core/sync/source-registry.ts` (`UNKNOWN`, `POTENTIAL_CORRELATION`, `SHARED_LINEAGE`, `INDEPENDENT`) is unchanged. Phase 6E introduces the following **documentation-only candidate-assessment vocabulary** for this research record. It does not alter the registry, the ledger, the reconciliation report or any runtime behavior.
+
+| Assessment | Meaning |
+|---|---|
+| `VERIFIED_INDEPENDENT` | Independent ownership and collection method are supported by adequate public evidence, including a separable domain-level evidence trail. |
+| `INDEPENDENCE_DECLARED_NOT_VERIFIABLE` | The publisher claims an independent method, but the method and/or the underlying per-domain records cannot be independently established from public evidence. |
+| `SHARED_LINEAGE` | Demonstrable reuse or derivation from an existing source is disclosed or structurally visible. |
+| `POTENTIAL_CORRELATION` | Measured overlap or ecosystem behavior indicates possible shared collection or correlated methods, but direct reuse is not demonstrated. |
+| `UNKNOWN` | Insufficient information to assess independence. |
+
+Independence is recorded at three separate levels, because they are not equivalent:
+
+1. **Publisher independence** — distinct ownership/control from the existing source publishers.
+2. **Collection-method independence** — a genuinely separate collection and verification process, inspectable enough to rule out undisclosed aggregation.
+3. **Per-domain evidence independence** — enough per-domain provenance to establish that a particular domain claim was independently observed rather than inherited or correlated.
+
+Qualification outcomes use the directive vocabulary: `QUALIFIED`, `SUPPORTING_ONLY`, `PENDING_REVIEW`, `REJECTED`. Qualification for future controlled ingestion does **not** imply independent corroboration. A source may be usable as supporting breadth while still being unable to confirm another source's domain claim.
+
+### 12.3 Castle — publisher, repository and actual artifact
+
+**Publisher identity.** `castle/disposable-email-domains` is owned by the GitHub organization `castle` (organization id `5070403`, verified `true`, created 2013-07-23, website `https://castle.io`). The repository is public, not a fork, not archived, created 2026-05-11T09:40:27Z, default branch `master`, with 64 stars and 0 forks at retrieval. No shared ownership, transfer or mirror relationship with `7c/fakefilter` or `disposable-email-domains` was identified; maintainer overlap was not exhaustively audited. Publisher-level distinctness is therefore supported.
+
+**Repository contents.** The recursive tree contains exactly three files — no code, workflow or script. There are no tags or releases:
+
+| File | Bytes |
+|---|---:|
+| `LICENSE` | 1,063 |
+| `README.md` | 4,687 |
+| `disposable-email-domains.txt` | 12,438 |
+
+The published artifact is the only data product. There is no generation code, no GitHub Actions workflow, no per-domain metadata file, no API fixture, no changelog and no release artifact. The README points to Castle's commercial API for broader coverage, but that API is not a public per-domain evidence record and was not assessed as a dataset.
+
+**Published format.** One domain per line, plain UTF-8, no comments, no header, no blank lines, no timestamps and no source fields. The README states the list is sorted by observed abuse volume, most frequently abused first; the file is consequently not lexicographically sorted. The count is exactly 1,000 at every snapshot examined.
+
+**Publisher claims versus public evidence.** The README and the 2026-05-11 Castle research article (Antoine Vastel) make the following claims. They are publisher assertions unless the final column records independently checkable evidence.
+
+| Claim | Public evidence available | Assessment |
+|---|---|---|
+| Curated top-1,000 list | Artifact contains exactly 1,000 unique valid hostnames; README/blog state the curation rule | Count is verifiable; the curation judgment is not |
+| Updated daily by a fully automated pipeline | 195 commits from 2026-05-11 to 2026-11-21, normally at ~06:01 UTC; 190 of 195 calendar days have commits | Daily publication cadence is supported; the pipeline itself is not published |
+| No imports from public lists | README/blog assertion only; no generation code, workflow or source manifest | Not independently verifiable |
+| Website scraping of disposable providers | README/blog assertion only; no scraper code or logs | Not independently verifiable |
+| DNS analysis (MX/A infrastructure) | README/blog assertion only; no code or per-domain DNS evidence | Not independently verifiable |
+| Real-world abuse telemetry across Castle's network | README/blog assertion only; no telemetry records, counts or methodology detail | Not independently verifiable |
+| Ranking by observed abuse volume | Ordering is not lexicographic; no scores or ranking inputs are published | Ranking cannot be independently reconstructed |
+| Strictly disposable; privacy providers excluded | README/blog assertion only; no exclusion list or negative test | Not independently verifiable |
+| No dependency on community submissions | No issues are present; repository has no contribution workflow | Consistent with the claim, but not proof |
+| False positives are controlled | No false-positive procedure, removal policy or SLA is documented | Not established |
+
+Independently checkable facts are therefore limited to: ownership, repository shape, exact artifact bytes/hash/count, commit cadence, absence of a public pipeline, license text and issue state. The substantive collection methodology remains a publisher assertion. The blog's additional claims — white-label disposable services, hidden custom domains, and domains absent from public lists — are likewise unverified.
+
+### 12.4 Castle — licensing and data-license scope
+
+The actual `LICENSE` file is the standard MIT text:
+
+> Copyright (c) 2026 Castle
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction...
+
+The grant covers "the Software" and "associated documentation files". It does **not** explicitly mention the domain dataset, a database, or data rights. The README says "License: MIT", and GitHub metadata reports MIT, but those are repository-level descriptions, not an additional data grant.
+
+Because the repository publishes no code, the dataset is the only substantive artifact. It is therefore ambiguous whether the MIT text is intended to cover the list itself. If the MIT text were held to cover the data, its ordinary terms would permit commercial use, modification and redistribution subject to the copyright/permission notice; DESS does **not** rely on that conclusion in this phase. No legal advice is given and no permission is inferred from repository metadata alone.
+
+**Licensing outcome: `PENDING_REVIEW`.** Castle must not be imported or redistributed until the publisher clarifies that the data artifact is covered, or supplies a separate data license. The unresolved scope is a material blocker independent of the technical quality of the list.
+
+### 12.5 Castle — snapshot identity and observed freshness
+
+| Property | Verified value |
+|---|---|
+| Retrieval time | `2026-11-21T15:00:20Z` |
+| Bytes | 12,438 |
+| SHA-256 | `e5992920dde751a31e397c9fe645e5069b95935f3f70f3a2026cb11ce2b1a46f` |
+| Parsed entries | 1,000 |
+| Unique canonical hostnames | 1,000 |
+| Duplicate entries | 0 |
+| Invalid entries | 0 |
+| Embedded artifact timestamp | None |
+| Last commit | `2026-11-21T06:01:07Z` (`2026-11-21: 172 new domains detected`) |
+| First commit | `2026-05-11T11:40:28+02:00` |
+| Commit count | 195 |
+| Calendar days with a commit | 190 of 195 |
+| Missed calendar days | 2026-07-26, 2026-07-27, 2026-09-18, 2026-10-28, 2026-10-29 |
+| Observed inter-commit gaps | median 24.00 h; maximum 72.01 h (two occurrences); one 48 h gap; one 30.1 h gap |
+| Snapshots containing the list | 194 (the first commit predates the list) |
+| Daily set changes | median 159 added / 159 removed; range 17–620; latest 172 added / 172 removed |
+| Fixed size | exactly 1,000 entries at every snapshot |
+
+The list is regenerated and committed daily in normal operation, but daily commits do **not** mean every entry was reassessed daily. The artifact carries no per-domain timestamp, no generation timestamp and no revision identifier; the commit time is the only publication time. The set change is measured by exact hostname difference. The latest textual diff is large (879 insertions / 879 deletions) because ranking reorders lines even though the actual set difference is 172 additions / 172 removals. A consumer cannot distinguish a re-ranked entry from a re-observed entry.
+
+Five missed days and two 72-hour gaps are observable. There is no documented missed-update policy, no freshness SLA and no alerting evidence. A consumer can detect removal only by comparing snapshots; the reason and exact time of removal are not published.
+
+### 12.6 Castle — per-domain provenance and false-positive correction
+
+The public artifact is a final aggregate. It contains **no** per-domain:
+
+- first-seen timestamp;
+- last-seen timestamp;
+- reason for inclusion;
+- source or evidence record;
+- observation count, abuse count or ranking score;
+- removal reason or removal time;
+- publisher contact or review state.
+
+No richer public offline artifact or API record was found. The README's link to Castle's commercial API is not a public per-domain evidence trail; it does not make an individual listing independently auditable. An individual domain's presence can be observed and its disappearance can be detected by snapshot comparison, but the claim itself cannot be traced to a scraping event, DNS observation, abuse event or human review.
+
+False-positive handling is undocumented. Issues are enabled but the repository had **0 issues** at retrieval, and the README contains no false-positive reporting procedure, no removal timeline, no review SLA and no correction contact. The README explicitly says the list is "not a blocking recommendation" and that disposable-email use is not always malicious, which is a responsible warning but not a correction process. DESS cannot determine whether a removed domain was a false positive, a provider shutdown, a ranking change or a data error.
+
+**Consequence:** Castle cannot supply domain-level evidence independence. It can supply a publisher-diverse candidate list, but not a per-domain confirmation record.
+
+### 12.7 Source A relationship and direction
+
+Source A (`DESS-SRC-001`, `disposable/disposable-email-domains`) is an aggregator whose `domains_source_map.txt` contains explicit `source:domain` pairs. The recovered 2026-11-15 map contains exactly **1,000** pairs attributed to:
+
+`https://raw.githubusercontent.com/castle/disposable-email-domains/master/disposable-email-domains.txt`
+
+Of those 1,000 Castle-attributed domains, **993** are present in the historical Source A `domains.txt`. The current Source A map contains **1,012** Castle-attributed pairs. The Castle repository itself contains no reference to Source A; its only external references are Castle's own properties. The direction is therefore:
+
+**Castle publishes its own list → Source A consumes Castle.** Source A depends on Castle for the entries it inherits; Castle does not depend on Source A.
+
+Measured exact-hostname overlap:
+
+| Comparison | Intersection | Share of Castle | Share of other |
+|---|---:|---:|---:|
+| Current Castle ∩ historical Source A (2026-11-15, 108,547 entries) | 943 | 94.3% | 0.87% |
+| Current Castle ∩ current Source A (108,875 entries) | 979 | 97.9% | 0.90% |
+
+Of the 1,000 historical Castle-attributed domains, 652 remain in the current Castle list, reflecting the list's high turnover. The 94.3% historical overlap is expected because Source A directly consumes Castle; it is **not** independent confirmation. If Source A is ever reconsidered for ingestion, its Castle-attributed pairs must be filtered and must not count as a second confirmation alongside Castle. Source A also aggregates FakeFilter and Source C lineages, so ingesting Source A would add inherited evidence from multiple existing identities, not a new independent source. Source A is not added to ingestion in this phase.
+
+### 12.8 Measured intersections with FakeFilter and Source C
+
+Both comparison artifacts are byte-identical to the Phase 6B snapshots. Exact canonical hostname intersections:
+
+| Comparison | Intersection | Share of left | Share of right |
+|---|---:|---:|---:|
+| Castle ∩ FakeFilter (4,786 hosts) | 415 | 41.5% of Castle | 8.67% of FakeFilter |
+| Castle ∩ Source C (10,400 entries) | 509 | 50.9% of Castle | 4.89% of Source C |
+| Castle ∩ (FakeFilter ∪ Source C) (13,569 hosts) | 624 | 62.4% of Castle | 4.60% of the union |
+| Castle ∩ FakeFilter ∩ Source C | 300 | 30.0% of Castle | — |
+| Castle-only outside both | 376 | 37.6% of Castle | — |
+| FakeFilter ∩ Source C (existing Phase 6D context) | 1,617 | 33.79% of FakeFilter | 15.55% of Source C |
+
+Interpretation:
+
+- **Overlap is not lineage proof.** A genuinely independent source can discover the same popular disposable domains. Castle's 376 domains outside both existing feeds are novel breadth, not confirmation.
+- **Low overlap is not independence proof.** The 41.5% and 50.9% overlaps are compatible with independent discovery, shared ecosystem pressure, or an undisclosed common upstream. Public evidence cannot distinguish these.
+- **Source A overlap is directionally explained.** Castle does not import Source A; Source A imports Castle. The 94.3% figure must never be presented as Castle independently confirming Source A.
+- **The 300-domain triple core** is consistent with well-known disposable providers and does not create three confirmations. The conservative pairwise assessment against FakeFilter and Source C is `POTENTIAL_CORRELATION`, not `SHARED_LINEAGE` (no direct reuse is demonstrated) and not `INDEPENDENT` (domain-level evidence is absent).
+
+### 12.9 Castle — publisher, method and per-domain independence
+
+| Level | Finding | Assessment |
+|---|---|---|
+| Publisher | Castle is a distinct, verified organization; no shared ownership, transfer or mirror relationship with FakeFilter or Source C was identified (maintainer overlap not exhaustively audited) | Publisher-level independence is **supported** |
+| Collection method | The README/blog describe scraping, DNS analysis and abuse telemetry, but no pipeline, code, workflow, source manifest, logs or methodology detail is public | `INDEPENDENCE_DECLARED_NOT_VERIFIABLE` |
+| Per-domain evidence | No first/last-seen, reason, source, evidence record or ranking input is published; the list is a final aggregate | `UNKNOWN` (not established) |
+| Pairwise vs FakeFilter | 41.5% of Castle overlaps; distinct publisher; no direct reuse demonstrated; shared collection cannot be excluded | `POTENTIAL_CORRELATION` |
+| Pairwise vs Source C | 50.9% of Castle overlaps; distinct publisher; no direct reuse demonstrated; shared collection cannot be excluded | `POTENTIAL_CORRELATION` |
+| Pairwise vs Source A | Source A's map directly consumes Castle; direction Source A → Castle | `SHARED_LINEAGE` for inherited entries |
+| Overall candidate assessment | Publisher distinct, method declared but unverifiable, per-domain evidence absent | `INDEPENDENCE_DECLARED_NOT_VERIFIABLE` |
+
+Publisher-level independence is real but insufficient. DESS cannot promote Castle to `VERIFIED_INDEPENDENT` merely because Castle says it does not aggregate public lists; that claim is exactly the part the public record cannot establish. Castle can at most diversify the candidate pool and provide a publisher-diverse list for DESS-owned verification. It cannot, on current evidence, corroborate FakeFilter or Source C at the domain level.
+
+### 12.10 Alternative candidates
+
+The three named comparators and four additional actively maintained repositories were inspected. Counts and hashes are of the cloned or downloaded HEADs in the same audit window; they are not production snapshots. None is ingested, and none changes the production registry.
+
+#### 12.10.1 Validemailchecker — `Validemailchecker/disposable-email-domains`
+
+- Artifact: `data/domains.txt`, 3,683,495 bytes, 231,513 domains, SHA-256 `822da829617f7f1426389d92fab918d86d419ce871a268a3cba1191607a5d6a0`; sorted, lowercased, one per line, no timestamps or source fields.
+- License: MIT text, copyright 2026 Valid Email Checker. The repository's `THIRD_PARTY_NOTICES.md` states that the bulk is curated plus a nightly production-traffic harvest, augmented from public community lists, and names Source C/martenson (CC0), ivolo (MIT), mailchecker (MIT) and wesbos (MIT).
+- Maintenance: daily GitHub Action at 03:30 UTC pulls the canonical list from `validemailchecker.com`; the repository does not contain the generation pipeline. Latest cloned commit 2026-11-21T11:33:56Z.
+- Provenance: no per-domain source, timestamp, reason or evidence record. The production-harvest claim is not publicly verifiable, and inherited entries cannot be separated from internally observed entries.
+- Independence: `SHARED_LINEAGE` — the publisher explicitly discloses Source C/martenson and other public-list inputs. The production-traffic claim might represent a distinct method, but it cannot be isolated per domain.
+- Qualification: `PENDING_REVIEW`. The compilation is MIT-licensed, but the upstream licensing/attribution chain and the lack of per-domain provenance are material. It is not an independent corroboration source.
+
+#### 12.10.2 Groundcat — `groundcat/disposable-email-domain-list`
+
+- Artifact: `domains.txt`, 462,373 bytes, 25,378 domains, SHA-256 `cca8b3dbf5e9ad1e5f0fa9bc84f51a03e8cca4d44541309c1285ab84be839ddc`; `domains.json` also published.
+- License: MIT text, copyright 2019 yzyjim.
+- Maintenance: weekly Monday GitHub Action (plus manual dispatch); latest cloned commit 2026-11-16T14:44:16Z.
+- Source model: `config/sources.txt` directly lists ivolo index/wildcard, martenson (the former Source C repository), GeroldSetz, mailchecker, Source C canonical and Source A `domains.txt`. The updater aggregates, normalizes, allowlists and performs MX validation across public resolvers.
+- Provenance: flat output with no per-domain source attribution. MX validation establishes mail infrastructure, not disposable-email behavior; inactive domains are cached and skipped.
+- Independence: `SHARED_LINEAGE` — it directly aggregates Source A and Source C.
+- Qualification: `REJECTED`. It is a derived aggregator with no distinct per-domain evidence; its MX filter is an infrastructure check, not a disposability confirmation.
+
+#### 12.10.3 Doodad Labs — `doodad-labs/disposable-email-domains`
+
+- Artifact: `data/domains.txt`, 4,943,682 bytes, 291,761 domain lines (291,773 physical lines including the header), SHA-256 `2ebd35f6549b80208a55f47a2045a2564d6046d05e3de6cd22eaf06b32566136`; header says generated 2026-11-21T09:13:49Z.
+- License: GPL-3.0 full text. No separate data license and no explicit dataset exception were found.
+- Maintenance: hourly aggregation workflow; latest cloned commit 2026-11-21T09:13:57Z.
+- Source model: the data header directly lists Source A, Source C, FakeFilter, wesbos, stopforumspam, deviceandbrowserinfo, Propaganistas and TempEmailDomainMXRecords. The README also claims internal discovery and community contributions. A manual `domain_whitelist.txt` / `tld_whitelist.txt` process exists for false positives.
+- Provenance: no per-domain source, timestamp, reason or evidence record; the aggregate cannot be decomposed.
+- Independence: `SHARED_LINEAGE` — it directly consumes Source A, Source C and FakeFilter.
+- Qualification: `REJECTED`. GPL-3.0 obligations for a redistributed dataset are unresolved and require explicit legal review; independent evidence is absent; the list is a superset aggregator. No assumption of GPL compatibility with DESS distribution is made.
+
+#### 12.10.4 Additional bounded checks (four repositories)
+
+| Candidate | Artifact / maintenance | Source model | Independence | Qualification |
+|---|---|---|---|---|
+| `amieiro/disposable-email-domains` | `denyDomains.txt` 232,353 domains; generated every 15 minutes; latest 2026-11-21T07:55:35Z | Command source list includes Castle, Source A, Source C, martenson, kslr, mailchecker, wesbos, throwaway.cloud and others | `SHARED_LINEAGE` | `REJECTED` — no standalone LICENSE file (README claims MIT); direct multi-list aggregator; no per-domain provenance |
+| `kslr/disposable-email-domains` | `list.txt` 148,500 domains / 2,393,368 bytes / SHA-256 `dbd99ea337f0c2593f22a3257901acc522305808a364c2b3bd41ef3c45c25146`; daily 01:00 UTC | `sync.sh` merges stopforumspam toxic domains and `andreis/disposable-email-domains`, then allowlists | `POTENTIAL_CORRELATION` (public-list aggregator; no direct DESS-source lineage demonstrated) | `REJECTED` — no per-domain attribution, general spam feed is not disposable-specific, no distinct evidence |
+| `microlinkhq/free-email-domains` | `domains.json` 37,446 entries / 821,070 bytes / SHA-256 `d6d7f7132d00b8881e2cefe953edda91b97b9a3017ff0851e7ca73dbc28d2018`; daily | `scripts/sources.mjs` directly lists Castle, Source C, Groundcat, FakeFilter, unkn0w and HubSpot | `SHARED_LINEAGE` | `REJECTED` — direct aggregator of Castle and the existing feeds |
+| `Propaganistas/Laravel-Disposable-Email` | `domains.json` 98,626 entries / 1,817,546 bytes / SHA-256 `b4e607339581a69216e9f613609c2e89b53817416e960fd185e70f9dc7998b6e`; latest 2026-11-01T03:03:18Z | Default source is Source A `domains.json` | `SHARED_LINEAGE` | `REJECTED` — Source A-only lineage; no standalone repository `LICENSE` file observed (composer metadata says MIT) |
+
+The bounded GitHub repository search returned 65 repositories with `disposable-email-domains` in the name and 324 with related descriptions. Only these four additional candidates were inspected in depth; the search was stopped there. No additional actively maintained source with explicit data licensing, a genuinely separate collection method and per-domain provenance was found. This is a bounded search result, not a claim that no such source exists anywhere.
+
+### 12.11 Final qualification outcomes
+
+| Candidate | Publisher | Data license | Per-domain provenance | Independence assessment | Qualification |
+|---|---|---|---|---|---|
+| Castle | Castle (verified, distinct) | MIT text ambiguous for the dataset | None | `INDEPENDENCE_DECLARED_NOT_VERIFIABLE` | `PENDING_REVIEW` |
+| Validemailchecker | Valid Email Checker | MIT compilation; upstream chain acknowledged but not fully cleared | None | `SHARED_LINEAGE` | `PENDING_REVIEW` |
+| Groundcat | groundcat | MIT | None (MX validation only) | `SHARED_LINEAGE` | `REJECTED` |
+| Doodad Labs | Doodad Labs | GPL-3.0 | None | `SHARED_LINEAGE` | `REJECTED` |
+| amieiro | amieiro | No standalone license file (README claims MIT) | None | `SHARED_LINEAGE` | `REJECTED` |
+| kslr | kslr | MIT | None | `POTENTIAL_CORRELATION` | `REJECTED` |
+| microlinkhq | Microlink | MIT | None | `SHARED_LINEAGE` | `REJECTED` |
+| Propaganistas | Propaganistas | Composer MIT; no standalone repository license file observed | None | `SHARED_LINEAGE` | `REJECTED` |
+
+`REJECTED` here means not suitable for the DESS source set on the recorded licensing, lineage, provenance or quality grounds; it is not a claim that the dataset is malicious or unusable in other contexts. `PENDING_REVIEW` means the source is not approved for ingestion and no data may be imported or redistributed.
+
+### 12.12 Recommended future source set
+
+| Bucket | Sources | Rationale and permitted use |
+|---|---|---|
+| Primary ingestion candidate | FakeFilter (`DESS-SRC-002`) — existing | Strongest public provenance: per-host first/last-seen, explicit provider attribution, BSD-3, verified cadence. Remains the only primary feed. |
+| Supporting sources | Source C (`DESS-SRC-003`) — existing | Broad coverage, CC0, no per-entry timestamps; supporting-only and never independent confirmation. |
+| Independent corroboration candidates | **None currently qualified** | Castle is publisher-distinct but `PENDING_REVIEW` and only `INDEPENDENCE_DECLARED_NOT_VERIFIABLE`; it cannot corroborate a domain claim. Validemailchecker has disclosed shared lineage and unresolved upstream licensing. |
+| Deferred candidates | Castle, Validemailchecker | Castle: await a clear data grant and, ideally, per-domain evidence or a public correction process. Validemailchecker: await upstream licensing/attribution review and a separable internal-evidence trail. |
+| Rejected candidates | Groundcat, Doodad Labs, amieiro, kslr, microlinkhq, Propaganistas | Derived aggregators, missing or unresolved licensing, no per-domain provenance, or no distinct evidence. |
+| Not added | Source A (`DESS-SRC-001`) | Still qualified as an aggregator in Phase 6A, but not ingested; its Castle/FakeFilter/Source C entries are inherited lineage, and its unlicensed upstream share remains unresolved. |
+
+**Combination rules.** FakeFilter + Source C + Castle does **not** equal three confirmations. FakeFilter↔Source C is `POTENTIAL_CORRELATION`; Castle↔FakeFilter and Castle↔Source C are also `POTENTIAL_CORRELATION`; Castle↔Source A inherited entries are `SHARED_LINEAGE`. At most, the current set offers one primary feed, one supporting feed and one publisher-diverse but unverifiable candidate. Genuine independent domain-level corroboration would require a source with a verifiable distinct collection method and separable per-domain evidence, or a DESS-owned observation that actually bears on disposability. DESS's current `verify:intel` observations establish mail infrastructure, not disposability, so they do not fill that gap.
+
+**What Castle can and cannot establish.** Castle can add up to 376 domains absent from both FakeFilter and Source C and can supply a publisher-diverse candidate queue for DESS-owned verification. It cannot prove a domain is disposable, cannot confirm FakeFilter or Source C, cannot establish independent per-domain evidence, and cannot support permanent classification. If Castle's data license is clarified, the most it should be considered for is controlled supporting ingestion or candidate generation — not independent corroboration.
+
+### 12.13 Remaining concerns and limitations
+
+- Castle's data-license scope is unresolved; MIT text covers "Software" and documentation, not explicitly the dataset. `PENDING_REVIEW` is the binding outcome.
+- Castle's methodology is a publisher assertion. There is no public pipeline, source manifest, telemetry record, per-domain timestamp, reason or evidence trail, so collection-method independence cannot be established.
+- The list is a fixed 1,000-entry ranked aggregate with high daily churn; daily commits do not prove daily reassessment of every domain. Five missed days and two 72-hour gaps were observed.
+- False-positive handling, removal timelines and correction evidence are undocumented; the repository has issues enabled but zero issues and no published process.
+- High overlap with Source A is explained by Source A consuming Castle and must not be counted as independent confirmation. Any future Source A ingestion must filter Castle-attributed pairs and the other inherited lineages.
+- The 94.3% Source A overlap and 41.5%/50.9% FakeFilter/Source C overlaps are descriptive measurements, not lineage proofs. Pairwise independence remains `POTENTIAL_CORRELATION`.
+- No production source-ledger database exists on this host; the comparison relies on re-retrieved artifacts that match the Phase 6B snapshot hashes exactly. The missing live ledger is a limitation of this audit environment.
+- Alternative repositories were assessed at their cloned HEADs, not as pinned production snapshots; counts and hashes will drift. Their licenses and upstream chains were reviewed only to the extent needed for qualification, not as legal advice.
+- Doodad's GPL-3.0 dataset obligations and the various MIT/CC0 upstream chains require explicit legal review before any redistribution; no compatibility is assumed.
+- No feed was ingested, no source ID was added to the registry, no snapshot or evidence was modified, no classification/enforcement path was changed, and no application tests were run. This phase is documentation-only. OD-02 and OD-03 remain **OPEN**; permanent automatic classification remains **DISABLED**.
