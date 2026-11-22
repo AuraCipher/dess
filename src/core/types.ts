@@ -53,7 +53,7 @@ export interface ShieldConfig {
    * unreadable or corrupt file degrades gracefully (ASN evidence
    * unavailable, zero points) and never prevents startup. No download,
    * licensing or update arrangement exists or is invented here.
-   * Default: the module-relative `data/GeoLite2-ASN.mmdb`.
+   * Default: `<project>/data/maxmind/GeoLite2-ASN.mmdb`.
    */
   asnDbPath?: string;
   /**

@@ -1,0 +1,7 @@
+# DESS operator-input template (harmless placeholders only; safe to commit).
+# Replace these examples locally in domains-emails.txt, which is Git-ignored.
+#
+# One value per line; whole-line # comments and blank lines are ignored.
+example.com
+mail.example.net
+person@example.org

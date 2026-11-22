@@ -165,4 +165,100 @@ describe('seedDomains()', () => {
     store.close();
     expect(() => store.seedDomains(join(tempDir, 'whatever.txt'))).toThrow(/closed/i);
   });
+
+  /* Phase 6F hardening: curated seeds only — never operator lists. */
+
+  it('handles BOM, CRLF and surrounding whitespace', () => {
+    const path = join(tempDir, 'bom-crlf.txt');
+    writeFileSync(path, '\uFEFF# heading\r\n  Alpha.COM  \r\n\r\nbeta.com\r\n', 'utf8');
+    const store = makeStore();
+    const stats = store.seedDomains(path);
+    expect(stats).toMatchObject({
+      fileFound: true,
+      totalLines: 4,
+      validDomains: 2,
+      duplicates: 0,
+      invalidEntries: 0,
+      inserted: 2,
+    });
+    expect(store.isBlockedDomain('alpha.com')).toBe(true);
+    expect(store.isBlockedDomain('beta.com')).toBe(true);
+    store.close();
+  });
+
+  it('rejects email entries instead of extracting their domains', () => {
+    const store = makeStore();
+    const stats = store.seedDomains(
+      writeSeedFile('emails-rejected.txt', [
+        'person@example.org',
+        'alice@sub.example.net',
+        'good.com',
+      ]),
+    );
+    expect(stats).toMatchObject({ validDomains: 1, invalidEntries: 2, inserted: 1 });
+    expect(store.isBlockedDomain('good.com')).toBe(true);
+    expect(store.isBlockedDomain('example.org')).toBe(false);
+    expect(store.isBlockedDomain('sub.example.net')).toBe(false);
+    store.close();
+  });
+
+  it('rejects URLs, IP literals, wildcards, public suffixes and malformed entries', () => {
+    const store = makeStore();
+    const stats = store.seedDomains(
+      writeSeedFile('unsafe-entries.txt', [
+        'https://example.com',
+        'example.com/path',
+        '1.2.3.4',
+        '2001:db8::1',
+        '*.wild.com',
+        'com',
+        'a..b.com',
+        'good.com',
+      ]),
+    );
+    expect(stats).toMatchObject({ validDomains: 1, invalidEntries: 7, inserted: 1 });
+    expect([...store.exportCaches().blockedDomains]).toEqual(['good.com']);
+    store.close();
+  });
+
+  it('canonicalizes IDNs and deduplicates them', () => {
+    const store = makeStore();
+    const stats = store.seedDomains(
+      writeSeedFile('idn.txt', ['BÜCHER.example.com', 'xn--bcher-kva.example.com']),
+    );
+    expect(stats).toMatchObject({ validDomains: 1, duplicates: 1, invalidEntries: 0 });
+    expect(store.isBlockedDomain('xn--bcher-kva.example.com')).toBe(true);
+    store.close();
+  });
+
+  it('never deletes existing permanent seeds when the file is empty or changes', () => {
+    const store = makeStore();
+    store.addBlockedDomain('manual-keep.com', 'manual');
+    store.seedDomains(writeSeedFile('first.txt', ['first.com', 'second.com']));
+
+    store.seedDomains(writeSeedFile('empty-6f.txt', ['']));
+    expect(store.isBlockedDomain('manual-keep.com')).toBe(true);
+    expect(store.isBlockedDomain('first.com')).toBe(true);
+    expect(store.isBlockedDomain('second.com')).toBe(true);
+
+    const changed = store.seedDomains(writeSeedFile('changed.txt', ['third.com']));
+    expect(changed).toMatchObject({ inserted: 1, alreadyPresent: 0 });
+    expect(store.isBlockedDomain('first.com')).toBe(true);
+    expect(store.isBlockedDomain('second.com')).toBe(true);
+    expect(store.isBlockedDomain('manual-keep.com')).toBe(true);
+    expect(store.isBlockedDomain('third.com')).toBe(true);
+    expect(store.getStats().blockedDomains).toBe(4);
+    store.close();
+  });
+
+  it('is idempotent across repeated seeding', () => {
+    const store = makeStore();
+    const path = writeSeedFile('idempotent.txt', ['alpha.com', 'beta.com']);
+    const first = store.seedDomains(path);
+    const second = store.seedDomains(path);
+    expect(first).toMatchObject({ inserted: 2, alreadyPresent: 0 });
+    expect(second).toMatchObject({ inserted: 0, alreadyPresent: 2 });
+    expect(store.getStats().blockedDomains).toBe(2);
+    store.close();
+  });
 });

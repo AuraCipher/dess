@@ -18,6 +18,13 @@ dist/
 
 # --- Offline binary databases (operator-provided; never commit) ---------------
 *.mmdb
+data/maxmind/*
+!data/maxmind/README.md
+
+# --- Operator-supplied candidate inputs (local only; never commit real data) --
+data/operator-inputs/*
+!data/operator-inputs/README.md
+!data/operator-inputs/domains-emails.example.txt
 
 # --- Logs ---------------------------------------------------------------------
 npm-debug.log*

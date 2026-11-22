@@ -963,3 +963,185 @@ The bounded GitHub repository search returned 65 repositories with `disposable-e
 - Alternative repositories were assessed at their cloned HEADs, not as pinned production snapshots; counts and hashes will drift. Their licenses and upstream chains were reviewed only to the extent needed for qualification, not as legal advice.
 - Doodad's GPL-3.0 dataset obligations and the various MIT/CC0 upstream chains require explicit legal review before any redistribution; no compatibility is assumed.
 - No feed was ingested, no source ID was added to the registry, no snapshot or evidence was modified, no classification/enforcement path was changed, and no application tests were run. This phase is documentation-only. OD-02 and OD-03 remain **OPEN**; permanent automatic classification remains **DISABLED**.
+
+## 13. Phase 6F — operator-supplied candidate domain/email input, seed safety and MaxMind separation (2026-11-22)
+
+### 13.1 Purpose and boundary
+
+Phase 6F adds a local, operator-selected candidate input path for domains and
+email addresses. It exists so an operator can ask DESS to inspect domains
+without turning an arbitrary file into permanent enforcement data or a
+qualified source.
+
+The origin marker is exactly:
+
+```text
+OPERATOR_PROVIDED_CANDIDATE_INPUT
+```
+
+This is **not** a `DESS-SRC-*` source identity. No source snapshot, source
+evidence, provider attribution, lineage claim or source confirmation is
+created. The Phase 6B Source C snapshot remains the authoritative imported
+Source C evidence and is unchanged.
+
+The three data categories are deliberately separate:
+
+| Category | Location | Semantics |
+|---|---|---|
+| Curated bootstrap seeds | `src/core/data/seed-domains.txt` | Only explicitly curated domains for the existing `blocked_domains` seed mechanism. Comments-only in the shipped repository (OD-03 open). |
+| Operator candidate input | `data/operator-inputs/domains-emails.txt` | Git-ignored local file; parsed into assessment candidates only. Never auto-promoted to blocks, allowlists, restrictions or evidence. |
+| MaxMind ASN database | `data/maxmind/GeoLite2-ASN.mmdb` | Independent operator-provided binary database consumed only by the existing offline ASN lookup. Not text, not seed data, not build output. |
+
+### 13.2 Supported input formats
+
+Format detection is content/structure based, never extension based.
+
+| Form | Accepted shape |
+|---|---|
+| Plain text | One domain, email address or mixed value per line. |
+| `.conf` / `.txt` / `.list` | Same as plain text, including UTF-8 BOM, LF/CRLF/CR, surrounding whitespace, blank lines and whole-line `#` comments. |
+| Delimited text | Unambiguous comma-, semicolon- or tab-separated records. Mixed delimiters are rejected as ambiguous. |
+| CSV | Header containing `domain`, `email`, or a single `value` column; quoted fields are handled. Mixed, duplicate, unknown or `value`+other headers are rejected. |
+| JSON | Array of strings; `{"domains":[...]}`; `{"emails":[...]}`; both keys together; or an array of objects with `domain` and/or `email` string properties. |
+
+HTML/XML, archives, executables, images, PDFs, MMDB/MaxMind binaries, NUL
+bytes, invalid UTF-8 and unknown structured JSON are rejected with a
+controlled fatal error (`UNSUPPORTED_INPUT_FORMAT`, `BINARY_INPUT`,
+`INVALID_JSON`, `INVALID_CSV`, `UNSUPPORTED_HEADER`, or `INVALID_UTF8`).
+A malformed row never crashes the parser.
+
+### 13.3 Domain behavior
+
+Domain records are validated and canonicalized by the existing
+`validateSourceHostname()` implementation (trim → lowercase → native IDNA →
+RFC label/length checks → PSL registrable domain). The canonical hostname is
+the exact operator-listed hostname, normalized:
+
+- subdomains are preserved (`mail.example.co.uk` stays `mail.example.co.uk`);
+- no parent/child/sibling widening and no collapse to the registrable root;
+- IPv4/IPv6 literals, URLs, wildcard patterns, public suffixes, bare TLDs and
+  malformed hostnames are rejected;
+- case and IDN variants deduplicate to one candidate.
+
+The parser does not invent provenance. Each candidate carries the operator
+origin and a flag indicating whether an email record contributed the exact
+hostname.
+
+### 13.4 Email behavior
+
+Email records reuse the existing `normalizeEmail()` utility. Only the exact
+canonical hostname is retained as an infrastructure-assessment candidate:
+
+- the local part is discarded immediately;
+- only a one-way SHA-256 hash is used transiently for exact duplicate
+  detection; it is never returned, logged or persisted;
+- the original email address is never reported, logged or persisted;
+- 100 addresses from the same domain produce **one** candidate for that
+  batch;
+- the email-derived hostname is **not** marked disposable, blocked, valid or
+  deliverable. It only means DESS may inspect that domain's infrastructure.
+
+### 13.5 Limits and diagnostics
+
+| Bound | Value | Enforcement |
+|---|---:|---|
+| Maximum file size | 64 MiB | `stat` check before reading; parser re-checks before decode. |
+| Maximum record/field length | 4 KiB | Checked per record; oversized records are counted/rejected, never truncated. |
+| Maximum parsed records | 1,000,000 | Checked during parsing; exceeding it returns `TOO_MANY_RECORDS`. |
+| Default assessment batch | 25 | Existing Phase 6C default. |
+| Maximum assessment batch | 500 | Existing Phase 6C bound. |
+
+Diagnostics contain only a 1-based record number, a source line when
+available, and a stable error code. Raw rejected values and email local parts
+are never included. Statistics report totals, valid domains/emails, unique
+candidates, duplicates, email-derived hostnames, invalid/unsupported records,
+and rejected IP/URL/wildcard/public-suffix counts. Strict mode
+(`--strict`) rejects the entire input when any record is invalid.
+
+Empty, comment-only and all-invalid inputs are **never** represented as a
+valid empty candidate list and never start DNS, SMTP or database work.
+
+### 13.6 Operator CLI
+
+```bash
+# Safe default: parse, normalize, deduplicate and print statistics only.
+npm run verify:intel -- --input-file data/operator-inputs/domains-emails.txt
+
+# Explicit execution through the existing Phase 6C assessment engine.
+npm run verify:intel -- --input-file data/operator-inputs/domains-emails.txt --execute
+
+# Repeatable deterministic batch with JSON output.
+npm run verify:intel -- --input-file data/operator-inputs/domains-emails.txt \
+  --offset 25 --limit 25 --json
+
+# Strict parse and explicit SMTP opt-in (requires a valid HELO identity).
+npm run verify:intel -- --input-file data/operator-inputs/domains-emails.txt \
+  --strict --execute --smtp-probe --helo verify.example.com
+```
+
+Input mode defaults to dry-run. `--execute` is required for assessment.
+Dry-run performs no DNS, no SMTP and no database open/write. Execution uses
+the existing `DnsIntel`, optional `SmtpProber`, bounded concurrency and
+append-only `domain_assessments` persistence. `--offset`/`--limit` select a
+deterministic batch; total unique candidates, selected size, offset, limit
+and remaining count are reported. SMTP remains disabled unless
+`--smtp-probe`, a valid `--helo` **and** `--execute` are all present.
+
+### 13.7 Separation from permanent seeds and source evidence
+
+- Operator input can never directly populate `blocked_domains`,
+  `blocked_mx_hosts`, `blocked_mx_ips`, `allowed_domains` or temporary
+  restrictions.
+- Seed loading is a separate, stricter path: it accepts only valid exact
+  hostnames, rejects emails without extracting their domains, rejects
+  URLs/IPs/wildcards/public suffixes/malformed hostnames, handles BOM/line
+  endings/comments, deduplicates and uses `INSERT OR IGNORE`. An empty or
+  changed seed file can never delete existing permanent seeds, and seeding
+  remains idempotent.
+- Operator assessment rows use `sourceIds =
+  ["OPERATOR_PROVIDED_CANDIDATE_INPUT"]`, empty `sourceSnapshotIds`, empty
+  `sourceRefs` and `lineageState = "UNKNOWN"`. The store rejects fake
+  snapshots, fake refs, mixed source identities and invented lineage.
+- No source snapshot, source evidence row, reconciliation result, score,
+  velocity observation, restriction, allowlist entry or verification outcome
+  is created or changed. `CONFIRMED_DISPOSABLE` remains unreachable.
+
+### 13.8 MaxMind ASN database distinction
+
+MaxMind GeoLite2-ASN is an independent binary ASN database governed by
+MaxMind's account/licensing process. It is not a disposable-domain list, not
+an email list and not seed data.
+
+- Expected path: `data/maxmind/GeoLite2-ASN.mmdb`.
+- The existing `EmailShield` option `asnDbPath` overrides it; `DnsIntel`
+  consumes it as `mmdbPath` and opens it lazily once per engine.
+- A missing/unreadable/corrupt database is non-fatal: DNS continues, ASN
+  evidence is unavailable and values stay null.
+- No downloader, license keys or automatic refresh is added.
+- `*.mmdb` and `data/maxmind/*` are Git-ignored; `.mmdb` was removed from the
+  build-asset copier, so no MMDB is copied into `dist/`.
+- MMDB/binary content is explicitly rejected as operator candidate input.
+
+### 13.9 Privacy and local-file handling
+
+The operator input file is read locally, never renamed or deleted, and never
+committed. Only documentation and a harmless template are tracked. Email
+local parts are not retained in memory beyond normalization, are not included
+in statistics, diagnostics, JSON output or database rows, and no cleartext
+email is persisted. The supplied 10,400-domain list was preserved byte-for-byte
+outside the repository and in the Git-ignored operator-input location before
+any code change.
+
+### 13.10 Residual limitations
+
+- Parsing is format-assisted, not a universal data importer; ambiguous
+  delimiters/headers are rejected rather than guessed.
+- Public-suffix/IDNA behavior depends on the bundled `tldts` PSL and Node IDNA.
+- A command-line batch is point-in-time; later batches can reassess the same
+  hostname and append new assessment rows by design.
+- Operator input is not evidence of disposability and cannot corroborate a
+  source claim.
+- The local list may contain stale or unauthorized data; the operator is
+  responsible for having the right to use it. DESS does not redistribute it.
+- OD-02 and OD-03 remain **OPEN**. OD-12, EX-16 and the immutable blueprint
+  are untouched. Permanent automatic classification remains **DISABLED**.

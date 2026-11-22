@@ -20,6 +20,14 @@ import { resolve } from 'node:path';
 import { LocalStore } from '../src/core/db/local-store';
 import { DnsIntel } from '../src/core/engine/dns-intel';
 import { SmtpProber, validateHeloDomain } from '../src/core/engine/smtp-prober';
+import { toVerificationCandidate } from '../src/core/operator-input/assessment';
+import { selectOperatorInputBatch } from '../src/core/operator-input/parser';
+import { readOperatorInputFile, type OperatorInputFileResult } from '../src/core/operator-input/reader';
+import {
+  OPERATOR_INPUT_ORIGIN,
+  type OperatorInputBatch,
+  type OperatorInputStats,
+} from '../src/core/operator-input/types';
 import { validateSourceHostname } from '../src/core/sync/domain-validation';
 import {
   FAKEFILTER_SOURCE_ID,
@@ -42,9 +50,13 @@ const USAGE_TEXT = [
   '  --db <path>        SQLite database file (default: the LocalStore module default)',
   '  --source <name>    fakefilter | sourcec | all (default: all)',
   '  --domain <host>    assess ONE exact hostname listed in a current snapshot',
+  '  --input-file <p>   read operator-supplied domains/emails (default: dry-run)',
   `  --limit <n>        candidate batch bound (default 25; max ${MAX_CANDIDATE_LIMIT})`,
+  '  --offset <n>       skip the first n unique operator-input candidates (default 0)',
+  '  --strict           reject the whole input when any record is invalid',
+  '  --execute          actually assess the selected operator-input batch (explicit opt-in)',
   '  --dry-run          preview the selection only (no DNS, no SMTP, no persistence)',
-  '  --smtp-probe       enable SMTP catch-all probing (requires --helo)',
+  '  --smtp-probe       enable SMTP catch-all probing (requires --helo and --execute)',
   '  --helo <fqdn>      operator-owned HELO identity (required with --smtp-probe)',
   '  --status           show assessment freshness and exit (no network work)',
   '  --json             machine-readable JSON output',
@@ -56,6 +68,11 @@ export interface ParsedVerifyCliArgs {
   readonly dbPath?: string;
   readonly sourceIds: readonly IntelSourceId[] | null;
   readonly domain?: string;
+  readonly inputFile?: string;
+  readonly inputMode: boolean;
+  readonly offset: number;
+  readonly strict: boolean;
+  readonly execute: boolean;
   readonly limit: number;
   readonly dryRun: boolean;
   readonly smtpProbe: boolean;
@@ -69,6 +86,10 @@ function usage(message: string): ParsedVerifyCliArgs {
     ok: false,
     usage: message,
     sourceIds: null,
+    inputMode: false,
+    offset: 0,
+    strict: false,
+    execute: false,
     limit: 0,
     dryRun: false,
     smtpProbe: false,
@@ -83,8 +104,14 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
   let sourceSpec = 'all';
   let sourceProvided = false;
   let domain: string | undefined;
+  let inputFile: string | undefined;
+  let offset = 0;
+  let offsetProvided = false;
+  let strict = false;
+  let execute = false;
   let limit = 25;
   let limitProvided = false;
+  let dryRunProvided = false;
   let dryRun = false;
   let smtpProbe = false;
   let heloDomain: string | undefined;
@@ -108,6 +135,27 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
         domain = argv[(index += 1)];
         if (domain === undefined) return usage('missing value for --domain');
         break;
+      case '--input-file':
+        inputFile = argv[(index += 1)];
+        if (inputFile === undefined || inputFile.trim().length === 0) {
+          return usage('missing value for --input-file');
+        }
+        break;
+      case '--offset': {
+        const raw = argv[(index += 1)];
+        if (raw === undefined) return usage('missing value for --offset');
+        if (!/^[0-9]+$/.test(raw)) return usage('--offset must be a non-negative integer');
+        offset = Number.parseInt(raw, 10);
+        if (!Number.isSafeInteger(offset)) return usage('--offset is too large');
+        offsetProvided = true;
+        break;
+      }
+      case '--strict':
+        strict = true;
+        break;
+      case '--execute':
+        execute = true;
+        break;
       case '--limit': {
         const raw = argv[(index += 1)];
         if (raw === undefined) return usage('missing value for --limit');
@@ -117,6 +165,7 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
         break;
       }
       case '--dry-run':
+        dryRunProvided = true;
         dryRun = true;
         break;
       case '--smtp-probe':
@@ -162,6 +211,30 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
   if (limit > MAX_CANDIDATE_LIMIT) {
     return usage(`--limit must not exceed ${MAX_CANDIDATE_LIMIT} candidates`);
   }
+
+  const inputMode = inputFile !== undefined;
+  if (inputMode) {
+    if (sourceProvided) return usage('--input-file cannot be combined with --source');
+    if (domain !== undefined) return usage('--input-file cannot be combined with --domain');
+    if (statusOnly) return usage('--input-file cannot be combined with --status');
+    if (execute && dryRunProvided) {
+      return usage('--dry-run and --execute are mutually exclusive');
+    }
+    if (execute) {
+      dryRun = false;
+    } else {
+      // SAFE DEFAULT: operator input is parsed and previewed only.
+      dryRun = true;
+      if (smtpProbe || heloProvided) {
+        return usage('--smtp-probe requires explicit --execute for operator-input assessment');
+      }
+    }
+  } else {
+    if (strict) return usage('--strict requires --input-file');
+    if (offsetProvided) return usage('--offset requires --input-file');
+    if (execute) return usage('--execute requires --input-file');
+  }
+
   if (statusOnly) {
     if (dryRun) return usage('--status cannot be combined with --dry-run');
     if (smtpProbe || heloProvided) return usage('--status cannot be combined with SMTP options');
@@ -193,8 +266,13 @@ export function parseVerifyCliArgs(argv: readonly string[]): ParsedVerifyCliArgs
     ok: true,
     usage: null,
     dbPath: dbPath === undefined ? undefined : resolve(dbPath),
-    sourceIds,
+    sourceIds: inputMode ? [] : sourceIds,
     domain,
+    inputFile: inputFile === undefined ? undefined : resolve(inputFile),
+    inputMode,
+    offset,
+    strict,
+    execute,
     limit,
     dryRun,
     smtpProbe,
@@ -241,11 +319,220 @@ function reportSummary(report: AssessmentBatchReport): string {
   );
 }
 
+function operatorStatsText(stats: OperatorInputStats): string {
+  return (
+    `detected=${stats.totalRecordsDetected} validDomains=${stats.validDomainRecords} ` +
+    `validEmails=${stats.validEmailRecords} unique=${stats.uniqueCandidateDomains} ` +
+    `duplicateDomains=${stats.duplicateDomainRecords} duplicateEmails=${stats.duplicateEmailRecords} ` +
+    `emailDerived=${stats.emailDerivedCandidateDomains} invalid=${stats.invalidRecords} ` +
+    `unsupported=${stats.unsupportedRecords} rejected=${stats.rejectedRecords} ` +
+    `ipLiterals=${stats.rejectedIpLiterals} urls=${stats.rejectedUrls} ` +
+    `wildcards=${stats.rejectedWildcards} publicSuffixes=${stats.rejectedPublicSuffixes} ` +
+    `blankLines=${stats.blankLines} comments=${stats.commentLines}`
+  );
+}
+
+function printOperatorDiagnostics(result: OperatorInputFileResult): void {
+  for (const error of result.errors) {
+    const location =
+      error.line === null ? `record ${error.record}` : `record ${error.record} (line ${error.line})`;
+    console.warn(`${LOG_TAG} rejected ${location}: ${error.errorCode}`);
+  }
+  if (result.stats.errorDetailsTruncated) {
+    console.warn(`${LOG_TAG} additional rejected records omitted from diagnostics (counts remain complete)`);
+  }
+}
+
+function operatorInputPayload(
+  parsed: ParsedVerifyCliArgs,
+  result: OperatorInputFileResult,
+  batch: OperatorInputBatch | null,
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    mode: 'operator-input',
+    origin: OPERATOR_INPUT_ORIGIN,
+    dryRun: parsed.dryRun,
+    inputFile: result.filePath,
+    fileBytes: result.fileBytes,
+    format: result.format,
+    strict: result.strict,
+    stats: result.stats,
+    errors: result.errors,
+    fatalError: result.fatalError,
+  };
+  if (batch !== null) {
+    payload.batch = {
+      availableCount: batch.availableCount,
+      selectedCount: batch.selectedCount,
+      offset: batch.offset,
+      limit: batch.limit,
+      remainingCount: batch.remainingCount,
+    };
+    payload.candidates = batch.selected;
+  }
+  return payload;
+}
+
+/**
+ * Operator-input mode. DRY-RUN (the default) never constructs LocalStore and
+ * performs no DNS/SMTP/DB work. Execution only starts after explicit
+ * `--execute`, with a non-empty selected batch, and uses the EXISTING Phase 6C
+ * assessment engine with its bounded concurrency.
+ */
+async function runOperatorInputMode(parsed: ParsedVerifyCliArgs): Promise<number> {
+  const result = readOperatorInputFile(parsed.inputFile!, { strict: parsed.strict });
+  const batch = result.ok
+    ? selectOperatorInputBatch(result.candidates, { offset: parsed.offset, limit: parsed.limit })
+    : null;
+
+  if (!result.ok) {
+    if (parsed.json) {
+      console.log(JSON.stringify(operatorInputPayload(parsed, result, batch), null, 2));
+    } else {
+      console.error(
+        `${LOG_TAG} operator input rejected: ${result.fatalError?.code ?? 'UNKNOWN'} — ` +
+          `${result.fatalError?.message ?? 'unsupported input'}`,
+      );
+      console.log(`${LOG_TAG} input: ${result.filePath} (${result.fileBytes ?? 'unknown'} bytes)`);
+      console.log(`${LOG_TAG} records: ${operatorStatsText(result.stats)}`);
+      printOperatorDiagnostics(result);
+      console.log(`${LOG_TAG} no DNS, SMTP or database work was started`);
+    }
+    return 2;
+  }
+
+  if (batch === null) return 2; // defensive; result.ok implies a batch
+
+  if (parsed.dryRun) {
+    if (parsed.json) {
+      console.log(JSON.stringify(operatorInputPayload(parsed, result, batch), null, 2));
+    } else {
+      console.log(
+        `${LOG_TAG} operator input: ${result.filePath} (${result.fileBytes ?? 'unknown'} bytes, format=${result.format})`,
+      );
+      console.log(`${LOG_TAG} records: ${operatorStatsText(result.stats)}`);
+      printOperatorDiagnostics(result);
+      console.log(
+        `${LOG_TAG} batch: available=${batch.availableCount} selected=${batch.selectedCount} ` +
+          `offset=${batch.offset} limit=${batch.limit} remaining=${batch.remainingCount}`,
+      );
+      for (const candidate of batch.selected) {
+        console.log(
+          `${LOG_TAG} candidate ${candidate.canonicalHostname} (registrable=${candidate.registrableDomain}` +
+            `${candidate.emailDerived ? ', email-derived hostname only' : ''})`,
+        );
+      }
+      console.log(
+        `${LOG_TAG} email records were used for domain extraction only; local parts were discarded, ` +
+          `nothing was persisted, and no DNS/SMTP work was performed (dry-run)`,
+      );
+    }
+    return 0;
+  }
+
+  if (batch.selectedCount === 0) {
+    const message =
+      batch.availableCount === 0
+        ? 'no valid candidates — nothing was assessed'
+        : `offset ${batch.offset} is beyond the ${batch.availableCount} available candidate(s) — nothing was assessed`;
+    if (parsed.json) {
+      console.log(JSON.stringify({ ...operatorInputPayload(parsed, result, batch), error: message }, null, 2));
+    } else {
+      console.error(`${LOG_TAG} ${message}`);
+    }
+    return 1;
+  }
+
+  const store = new LocalStore(parsed.dbPath === undefined ? {} : { databasePath: parsed.dbPath });
+  let dns: DnsIntel | null = null;
+  let smtp: SmtpProber | null = null;
+  const abortController = new AbortController();
+  const onSignal = (signal: NodeJS.Signals): void => {
+    if (abortController.signal.aborted) return;
+    abortController.abort();
+    console.error(`${LOG_TAG} ${signal} received — no new candidates will start; in-flight assessments will finish`);
+  };
+  const sigint = (): void => onSignal('SIGINT');
+  const sigterm = (): void => onSignal('SIGTERM');
+
+  try {
+    dns = new DnsIntel({ diagnostics: (message) => console.error(message) });
+    if (parsed.smtpProbe) {
+      smtp = new SmtpProber({
+        enableSmtpProbe: true,
+        smtpHeloDomain: parsed.heloDomain,
+        diagnostics: (message) => console.error(message),
+      });
+    }
+
+    if (!parsed.json) {
+      console.log(`${LOG_TAG} records: ${operatorStatsText(result.stats)}`);
+      printOperatorDiagnostics(result);
+      console.log(
+        `${LOG_TAG} batch: available=${batch.availableCount} selected=${batch.selectedCount} ` +
+          `offset=${batch.offset} limit=${batch.limit} remaining=${batch.remainingCount}`,
+      );
+      console.log(
+        `${LOG_TAG} operator candidates are technical assessment subjects only ` +
+          `(${OPERATOR_INPUT_ORIGIN}); they are not an external intelligence source`,
+      );
+    }
+
+    process.once('SIGINT', sigint);
+    process.once('SIGTERM', sigterm);
+
+    const report = await runAssessmentBatch(batch.selected.map(toVerificationCandidate), {
+      store,
+      dns,
+      smtp,
+      smtpProbe: parsed.smtpProbe,
+      smtpHeloDomain: parsed.heloDomain,
+      signal: abortController.signal,
+    });
+
+    if (parsed.json) {
+      console.log(
+        JSON.stringify(
+          { ...operatorInputPayload(parsed, result, batch), candidates: undefined, report },
+          null,
+          2,
+        ),
+      );
+    } else {
+      for (const assessment of report.results) {
+        const head = assessment.persisted
+          ? `${LOG_TAG} ${assessment.candidate.canonicalHostname}: ${assessment.outcomes.join(', ')} [assessment ${assessment.assessmentId}]`
+          : `${LOG_TAG} ${assessment.candidate.canonicalHostname}: NOT PERSISTED — ${assessment.errorCode ?? 'unknown error'}`;
+        console.log(head);
+        if (!assessment.success) {
+          console.warn(
+            `${LOG_TAG} ${assessment.candidate.canonicalHostname}: ${assessment.errorCode ?? 'FAILED'} — ${assessment.errorMessage ?? 'unspecified failure'}`,
+          );
+        }
+      }
+      console.log(`${LOG_TAG} batch: ${reportSummary(report)}`);
+      console.log(`${LOG_TAG} evidence only: no blocklist/allowlist/restriction/scoring/outcome was changed`);
+    }
+
+    return report.failed > 0 || report.unprocessed > 0 ? 1 : 0;
+  } finally {
+    process.removeListener('SIGINT', sigint);
+    process.removeListener('SIGTERM', sigterm);
+    if (smtp !== null) smtp.close();
+    if (dns !== null) dns.close();
+    store.close();
+  }
+}
+
 async function main(): Promise<number> {
   const parsed = parseVerifyCliArgs(process.argv.slice(2));
   if (!parsed.ok) {
     console.error(`${LOG_TAG} ${parsed.usage}\n${USAGE_TEXT}`);
     return 2;
+  }
+
+  if (parsed.inputMode) {
+    return runOperatorInputMode(parsed);
   }
 
   const store = new LocalStore(parsed.dbPath === undefined ? {} : { databasePath: parsed.dbPath });

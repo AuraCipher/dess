@@ -25,6 +25,7 @@ import type { DomainAssessmentOutcome, DomainAssessmentRecord } from '../db/loca
 import type { DnsInspectionResult } from '../engine/dns-intel';
 import { validateHeloDomain } from '../engine/smtp-prober';
 import type { SmtpProbeResult } from '../engine/smtp-prober';
+import { OPERATOR_INPUT_ORIGIN } from '../operator-input/types';
 import { VerificationUsageError, sanitizeVerificationError } from './errors';
 import {
   ASSESSMENT_IMPLEMENTATION_VERSION,
@@ -84,7 +85,14 @@ function assertCandidate(candidate: VerificationCandidate): void {
       throw new VerificationUsageError('INVALID_CANDIDATE', `candidate ${key} must be a non-empty string`);
     }
   }
-  if (!Array.isArray(candidate.sourceRefs) || candidate.sourceRefs.length === 0) {
+  // External-source candidates must retain at least one claim. The explicit
+  // operator-input origin is the ONLY exception: it has no snapshot, no
+  // source reference and no lineage claim by design.
+  const operatorOrigin =
+    Array.isArray(candidate.sourceIds) &&
+    candidate.sourceIds.length === 1 &&
+    candidate.sourceIds[0] === OPERATOR_INPUT_ORIGIN;
+  if (!Array.isArray(candidate.sourceRefs) || (candidate.sourceRefs.length === 0 && !operatorOrigin)) {
     throw new VerificationUsageError('INVALID_CANDIDATE', 'candidate must retain at least one source reference');
   }
 }

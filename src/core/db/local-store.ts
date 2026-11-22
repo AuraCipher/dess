@@ -63,6 +63,8 @@ import {
   type VerificationOutcomeCategory,
 } from '../engine/risk-scoring';
 import { VELOCITY_POLICY } from '../engine/velocity-policy';
+import { OPERATOR_INPUT_ORIGIN } from '../operator-input/types';
+import { validateSourceHostname } from '../sync/domain-validation';
 
 /* ------------------------------------------------------------------ */
 /* Locked project constants                                            */
@@ -449,6 +451,22 @@ export interface DatabaseBackupResult {
 
 const DOMAIN_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const MAX_DOMAIN_LENGTH = 253;
+
+/**
+ * Curated-seed gate (Phase 6F): one exact hostname only. Emails are rejected
+ * outright — the seed loader never extracts or inserts their domain. URLs,
+ * wildcards and malformed/punyless structures are rejected too, and
+ * canonicalization reuses the intelligence validator (IDNA + PSL) so a seed
+ * can never be widened to a parent or collapsed to a registrable root.
+ */
+function validateSeedDomainEntry(input: string): string | null {
+  if (input.includes('@') || input.includes('*')) return null;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(input)) return null;
+  if (input.startsWith('//') || input.startsWith('\\\\')) return null;
+  if (/[/\\?#]/.test(input)) return null;
+  const validated = validateSourceHostname(input);
+  return validated.valid ? validated.canonicalHostname : null;
+}
 
 function isNormalizedDomain(value: string): boolean {
   if (value.length === 0 || value.length > MAX_DOMAIN_LENGTH) return false;
@@ -1583,15 +1601,28 @@ function parseAssessmentComponentErrors(value: string): string[] {
   });
 }
 
-function parseSourceAssessmentRefs(value: string): SourceAssessmentRef[] {
+/**
+ * Operator-selected candidates are NOT a qualified external source: their
+ * provenance is one explicit origin marker with no snapshot and no source
+ * claim. This helper recognizes ONLY that exact, exclusive marker; any mixed
+ * or additional identity keeps the stricter external-source requirements.
+ */
+function isOperatorInputOriginSourceIds(sourceIds: readonly string[]): boolean {
+  return sourceIds.length === 1 && sourceIds[0] === OPERATOR_INPUT_ORIGIN;
+}
+
+function parseSourceAssessmentRefs(value: string, allowEmpty = false): SourceAssessmentRef[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
   } catch {
     throw new Error('[DESS] stored assessment source_refs are not valid JSON');
   }
-  if (!Array.isArray(parsed) || parsed.length === 0) {
+  if (!Array.isArray(parsed) || (parsed.length === 0 && !allowEmpty)) {
     throw new Error('[DESS] stored assessment source_refs must be a non-empty array');
+  }
+  if (parsed.length > 16) {
+    throw new Error('[DESS] stored assessment source_refs must contain at most 16 entries');
   }
   return parsed.map((entry) => {
     if (entry === null || typeof entry !== 'object') {
@@ -1638,13 +1669,15 @@ function mapAssessmentRow(row: DomainAssessmentRow): DomainAssessmentRecord {
   if (row.classification_state !== 'NOT_CLASSIFIED') {
     throw new Error('[DESS] stored assessment classification_state must be NOT_CLASSIFIED');
   }
+  const sourceIds = parseJsonStringArray(row.source_ids);
+  const operatorOrigin = isOperatorInputOriginSourceIds(sourceIds);
   return {
     assessmentId: row.assessment_id,
     canonicalHostname: row.canonical_hostname,
     registrableDomain: row.registrable_domain,
-    sourceIds: parseJsonStringArray(row.source_ids),
+    sourceIds,
     sourceSnapshotIds: parseJsonStringArray(row.source_snapshot_ids),
-    sourceRefs: parseSourceAssessmentRefs(row.source_refs),
+    sourceRefs: parseSourceAssessmentRefs(row.source_refs, operatorOrigin),
     lineageState: requireEvidenceLineageState(row.lineage_state),
     createdAt: Number(row.created_at),
     completedAt: row.completed_at === null ? null : Number(row.completed_at),
@@ -2611,18 +2644,26 @@ export class LocalStore {
   /* ---------------------------------------------------------------- */
 
   /**
-   * Loads the seed-domain list into blocked_domains.
+   * Loads the CURATED bootstrap seed list into blocked_domains.
    *
    * Behavior:
    *   - a missing file returns `{ fileFound: false, …zeros }` — a clear
    *     result, never a crash of the storage engine;
-   *   - blank lines and '#' comment lines are ignored;
-   *   - entries are trimmed + lowercased; duplicates within the file are
-   *     counted and skipped; malformed entries are counted and skipped;
+   *   - UTF-8 BOM, LF/CRLF/CR line endings, blank lines and '#' comment
+   *     lines are handled;
+   *   - entries are canonicalized with the SAME exact-hostname validator as
+   *     the intelligence importer; emails are REJECTED (never mined for their
+   *     domain), as are URLs, IP literals, wildcards, public suffixes and
+   *     malformed hostnames. They are only counted — never logged raw;
+   *   - duplicates within the file are counted and skipped;
    *   - valid unique entries are inserted in ONE transaction with
    *     INSERT OR IGNORE, so pre-existing rows keep their original source
-   *     and added_at ("preserve existing records");
+   *     and added_at ("preserve existing records") — an empty or changed
+   *     file can NEVER delete an approved permanent seed;
    *   - RAM caches are refreshed after a successful commit.
+   *
+   * This loader is intentionally separate from the flexible operator-input
+   * parser: arbitrary operator lists must never become permanent seeds.
    */
   public seedDomains(filePath?: string): SeedStats {
     this.assertOpen();
@@ -2646,7 +2687,10 @@ export class LocalStore {
       throw new Error(`${LOG_TAG} failed to read the seed file "${path}"`, { cause });
     }
 
-    const lines = raw.split(/\r?\n/);
+    // UTF-8 BOM (a byte-order mark is not part of the first domain).
+    if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1);
+
+    const lines = raw.split(/\r\n|\n|\r/);
     // A trailing newline terminates the last line — it does not add an extra one.
     if (lines.length > 0 && lines[lines.length - 1] === '') {
       lines.pop();
@@ -2661,8 +2705,8 @@ export class LocalStore {
     for (const line of lines) {
       const trimmed = line.trim();
       if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
-      const candidate = trimmed.toLowerCase();
-      if (!isNormalizedDomain(candidate)) {
+      const candidate = validateSeedDomainEntry(trimmed);
+      if (candidate === null) {
         invalidEntries += 1;
         continue;
       }
@@ -3998,15 +4042,39 @@ export class LocalStore {
     const canonicalHostname = requireHostname(input.canonicalHostname, 'canonicalHostname');
     const registrableDomain = requireHostname(input.registrableDomain, 'registrableDomain');
     const sourceIds = requireAssessmentStringArray(input.sourceIds, 'sourceIds', 16, 128);
-    const sourceSnapshotIds = requireAssessmentStringArray(input.sourceSnapshotIds, 'sourceSnapshotIds', 16, 128);
-    if (!Array.isArray(input.sourceRefs) || input.sourceRefs.length === 0) {
-      throw new TypeError(`${LOG_TAG} sourceRefs must be a non-empty array`);
+    const operatorOrigin = isOperatorInputOriginSourceIds(sourceIds);
+    if (sourceIds.includes(OPERATOR_INPUT_ORIGIN) && !operatorOrigin) {
+      throw new Error(
+        `${LOG_TAG} ${OPERATOR_INPUT_ORIGIN} must be the only source identity; it cannot be combined with external sources`,
+      );
     }
-    if (input.sourceRefs.length > 16) {
-      throw new Error(`${LOG_TAG} sourceRefs must contain at most 16 entries`);
+    let sourceSnapshotIds: string[];
+    let sourceRefs: SourceAssessmentRef[];
+    if (operatorOrigin) {
+      // Operator-supplied candidates have NO source snapshot and NO source
+      // claim. Fake evidence is rejected rather than accepted and stored.
+      if (!Array.isArray(input.sourceSnapshotIds) || input.sourceSnapshotIds.length !== 0) {
+        throw new Error(`${LOG_TAG} operator-input assessments must not carry sourceSnapshotIds`);
+      }
+      if (!Array.isArray(input.sourceRefs) || input.sourceRefs.length !== 0) {
+        throw new Error(`${LOG_TAG} operator-input assessments must not carry sourceRefs`);
+      }
+      sourceSnapshotIds = [];
+      sourceRefs = [];
+    } else {
+      sourceSnapshotIds = requireAssessmentStringArray(input.sourceSnapshotIds, 'sourceSnapshotIds', 16, 128);
+      if (!Array.isArray(input.sourceRefs) || input.sourceRefs.length === 0) {
+        throw new TypeError(`${LOG_TAG} sourceRefs must be a non-empty array`);
+      }
+      if (input.sourceRefs.length > 16) {
+        throw new Error(`${LOG_TAG} sourceRefs must contain at most 16 entries`);
+      }
+      sourceRefs = parseSourceAssessmentRefs(JSON.stringify(input.sourceRefs));
     }
-    const sourceRefs = parseSourceAssessmentRefs(JSON.stringify(input.sourceRefs));
     const lineageState = requireEvidenceLineageState(input.lineageState);
+    if (operatorOrigin && lineageState !== 'UNKNOWN') {
+      throw new Error(`${LOG_TAG} operator-input assessments require lineageState UNKNOWN`);
+    }
     const createdAt = requireNonNegativeInteger(input.createdAt, 'createdAt');
     const completedAt = requireNonNegativeInteger(input.completedAt, 'completedAt');
     if (completedAt < createdAt) {

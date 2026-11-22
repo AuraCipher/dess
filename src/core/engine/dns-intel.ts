@@ -47,7 +47,8 @@
 
 import { Resolver as NativeResolver } from 'node:dns';
 import type { MxRecord } from 'node:dns';
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { open as openMmdb, type AsnResponse } from 'maxmind';
 
 /* ------------------------------------------------------------------ */
@@ -190,13 +191,31 @@ const NULL_MX_EXCHANGE = '.';
 /* Small, independently testable steps                                 */
 /* ------------------------------------------------------------------ */
 
-/** Module-relative default MMDB path; works compiled (CJS) and under Vitest. */
+/**
+ * Default MMDB path: `<project>/data/maxmind/GeoLite2-ASN.mmdb`.
+ *
+ * MaxMind GeoLite2-ASN is an INDEPENDENT binary database — never a
+ * domain/email seed, never parsed as text and never copied into `dist/`.
+ * The project root is discovered by walking up to `package.json`, so the
+ * same path works from source (`src/core/engine`) and from the mirrored
+ * build (`dist/src/core/engine`). Operators may override it with the
+ * existing `asnDbPath` runtime configuration.
+ */
 function defaultMmdbPath(): string {
   const here =
     typeof __dirname === 'string' && __dirname.length > 0
       ? __dirname
       : resolve(process.cwd(), 'src', 'core', 'engine');
-  return resolve(here, '..', 'data', 'GeoLite2-ASN.mmdb');
+  let directory = here;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (existsSync(join(directory, 'package.json'))) {
+      return join(directory, 'data', 'maxmind', 'GeoLite2-ASN.mmdb');
+    }
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  return resolve(process.cwd(), 'data', 'maxmind', 'GeoLite2-ASN.mmdb');
 }
 
 /** Production loader: the installed maxmind package (v5 async-only open). */
