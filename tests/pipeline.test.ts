@@ -448,7 +448,13 @@ describe('below-threshold verifications', () => {
     expect(outcome.blockReason).toBe('cleared');
     expect(outcome.preliminaryScore).toBe(0);
     expect(outcome.riskScore).toBe(0);
-    expect(outcome.investigation).toEqual({ triggered: false, completed: false, unavailable: [] });
+    expect(outcome.investigation).toEqual({
+      triggered: false,
+      completed: false,
+      unavailable: [],
+      trigger: 'NONE',
+      smtpAttempted: false,
+    });
     expect(prober.calls).toHaveLength(0);
     /* All signals were evaluated and recorded, none applied. */
     expect(outcome.signals.map((finding) => finding.status)).not.toContain('applied');
@@ -693,7 +699,13 @@ describe('investigation trigger (70 = investigate, not block)', () => {
     const harness = makeHarness({ inspection: okInspection(), probe: probeResult('catch_all'), asn: false });
     const outcome = await harness.pipeline.verify(EMAIL);
     expect(outcome.preliminaryScore).toBe(0);
-    expect(outcome.investigation).toEqual({ triggered: false, completed: false, unavailable: [] });
+    expect(outcome.investigation).toEqual({
+      triggered: false,
+      completed: false,
+      unavailable: [],
+      trigger: 'NONE',
+      smtpAttempted: false,
+    });
     expect(harness.prober.calls).toHaveLength(0);
     expect(harness.enterprise.calls).toBe(0);
     harness.store.close();
@@ -1100,7 +1112,13 @@ describe('velocity grounding & threshold reachability (audit 2026-11-13)', () =>
     const outcome = await harness.pipeline.verify(RISKY_EMAIL);
     expect(outcome.preliminaryScore).toBe(60);
     expect(outcome.riskScore).toBe(60);
-    expect(outcome.investigation).toEqual({ triggered: false, completed: false, unavailable: [] });
+    expect(outcome.investigation).toEqual({
+      triggered: false,
+      completed: false,
+      unavailable: [],
+      trigger: 'NONE',
+      smtpAttempted: false,
+    });
     expect(harness.prober.calls).toHaveLength(0);
     expect(outcome.restriction).toBeNull();
     harness.store.close();

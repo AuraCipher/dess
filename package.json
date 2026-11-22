@@ -26,6 +26,7 @@
     "sync:intel": "tsx scripts/sync-intelligence.ts",
     "verify:intel": "tsx scripts/verify-intelligence.ts",
     "reconcile:intel": "tsx scripts/reconcile-intelligence.ts",
+    "precheck:intel": "tsx scripts/precheck-intel.ts",
     "test": "vitest run"
   },
   "dependencies": {

@@ -35,6 +35,14 @@
  *      registry, then the SMTP catch-all probe unless EX-14 skipping
  *      applies — a verified enterprise MX host is never probed). Below the
  *      threshold no outbound SMTP is generated.
+ *      Phase 6G adds a second, independent trigger: a CURRENT FRESH exact-
+ *      hostname claim from an eligible registered intelligence source
+ *      (FakeFilter / Source C) causes the SAME Phase-B checks to run. The
+ *      claim contributes ZERO points, never classifies/blocks/restricts,
+ *      never enables SMTP on its own (the prober remains opt-in) and never
+ *      widens to parent/root/sibling hostnames. Stale, degraded and
+ *      withdrawn claims never trigger. The typed precheck metadata is
+ *      internal to `VerificationOutcome` and never reaches the public API.
  *  10. The FINAL score is computed only after the applicable investigation
  *      completes; only a final score of 70+ may create a restriction.
  *  11. Restriction decision: conservative default is the EXACT-EMAIL scope;
@@ -79,10 +87,13 @@
 
 import { isIP } from 'node:net';
 import {
+  DEFAULT_SOURCE_FRESHNESS_WINDOW_MS,
   LocalStore,
   type DomainIntelligenceRecord,
   type TemporaryRestrictionRecord,
 } from '../db/local-store';
+import { LiveIntelPrecheck } from '../intel-precheck/precheck';
+import type { IntelPrecheck, IntelPrecheckResult } from '../intel-precheck/types';
 import { normalizeEmail } from './normalizer';
 import type { DnsInspectionResult, DnsInspectionStatus } from './dns-intel';
 import { analyzeLocalPartHeuristics, type HeuristicsResult } from './heuristics';
@@ -191,6 +202,12 @@ export interface VerificationPipelineOptions {
   enterpriseRegistry?: EnterpriseMxRegistry;
   velocityProvider?: VelocityEvidenceProvider;
   /**
+   * Read-only live intelligence precheck seam (Phase 6G). Default: the real
+   * `LiveIntelPrecheck` over the same store. It can only TRIGGER the existing
+   * Phase-B investigation; it never contributes risk points or enforcement.
+   */
+  intelPrecheck?: IntelPrecheck;
+  /**
    * Disposable-provider classification seam (§8.12 — architecture only):
    * omit ⇒ CONFIRMED_DISPOSABLE stays unavailable (no source exists, none
    * is invented). Malformed answers are ignored; a 'disposable' answer only
@@ -242,13 +259,23 @@ export interface RestrictionOutcome {
 }
 
 export interface InvestigationOutcome {
-  /** True when the preliminary score reached the threshold. */
+  /** True when the preliminary score reached the threshold OR an eligible fresh source claim matched. */
   triggered: boolean;
   /** True once the remaining applicable checks finished (single pass — never repeated). */
   completed: boolean;
   /** Remaining (phase-B) checks that had no usable evidence — zero points, never suspicion. */
   unavailable: ScoredRiskSignalCode[];
+  /** Why Phase-B ran (or NONE when it did not). */
+  trigger: InvestigationTriggerReason;
+  /** True only when the existing opt-in SMTP prober actually attempted a session. */
+  smtpAttempted: boolean;
 }
+
+export type InvestigationTriggerReason =
+  | 'RISK_THRESHOLD'
+  | 'CURRENT_INTELLIGENCE_CLAIM'
+  | 'BOTH'
+  | 'NONE';
 
 export interface VerificationInfrastructure {
   dnsStatus: DnsInspectionStatus;
@@ -287,6 +314,11 @@ export interface VerificationOutcome {
   /** Every zero-point finding of the final scoring (not triggered / unavailable / zero-weight). */
   zeroPointFindings: RiskSignalFinding[];
   investigation: InvestigationOutcome;
+  /**
+   * Internal Phase 6G live-precheck metadata (null on short-circuits that
+   * never reached ordinary verification). NEVER exposed by the public API.
+   */
+  intelPrecheck: IntelPrecheckResult | null;
   /** The restriction decision (null on short-circuits that never score). */
   restriction: RestrictionOutcome | null;
   /** The active restriction that short-circuited this verification, if any. */
@@ -334,6 +366,17 @@ function validateRegistryAnswer(value: unknown): boolean | null {
   return null; // non-boolean or thrown ⇒ no determination
 }
 
+/** Fresh NONE investigation object for short-circuit outcomes. */
+function noInvestigation(): InvestigationOutcome {
+  return {
+    triggered: false,
+    completed: false,
+    unavailable: [],
+    trigger: 'NONE',
+    smtpAttempted: false,
+  };
+}
+
 /** An honest all-unknown DNS snapshot for when the DNS stage cannot run at all. */
 function unavailableDnsEvidence(): DnsRiskEvidence {
   return { dnsStatus: 'unavailable', hasMx: null, hasSpf: null, hasDmarc: null, usedARecordFallback: false };
@@ -351,6 +394,7 @@ export class VerificationPipeline {
   private readonly enterpriseRegistry: EnterpriseMxRegistry | null;
   private readonly velocityProvider: VelocityEvidenceProvider | null;
   private readonly disposableRegistry: DisposableClassificationRegistry | null;
+  private readonly intelPrecheck: IntelPrecheck;
   private readonly now: () => number;
   private readonly diagnostics: (message: string) => void;
 
@@ -373,6 +417,7 @@ export class VerificationPipeline {
       ['enterpriseRegistry', options.enterpriseRegistry],
       ['velocityProvider', options.velocityProvider],
       ['disposableRegistry', options.disposableRegistry],
+      ['intelPrecheck', options.intelPrecheck],
     ] as const) {
       if (seam !== undefined && (seam === null || typeof seam !== 'object')) {
         throw new TypeError(`${LOG_TAG} ${name} must be an object when provided`);
@@ -393,6 +438,13 @@ export class VerificationPipeline {
     this.disposableRegistry = options.disposableRegistry ?? null;
     this.now = options.now ?? Date.now;
     this.diagnostics = options.diagnostics ?? (() => undefined);
+    this.intelPrecheck =
+      options.intelPrecheck ??
+      new LiveIntelPrecheck({
+        store: this.store,
+        now: this.now,
+        diagnostics: this.diagnostics,
+      });
   }
 
   /* ---------------------------------------------------------------- */
@@ -413,7 +465,12 @@ export class VerificationPipeline {
 
     /* ---- Stage 1: normalization ----------------------------------- */
     const normalized = normalizeEmail(input);
-    if (!normalized.isValid || normalized.normalizedEmail === null || normalized.rootDomain === null) {
+    if (
+      !normalized.isValid ||
+      normalized.normalizedEmail === null ||
+      normalized.domain === null ||
+      normalized.rootDomain === null
+    ) {
       /* No valid subject identity → nothing to score, nothing to log
        * (recordVerification requires a non-empty normalized email). */
       return this.outcome({
@@ -427,7 +484,8 @@ export class VerificationPipeline {
         retryable: false,
         signals: [],
         zeroPointFindings: [],
-        investigation: { triggered: false, completed: false, unavailable: [] },
+        investigation: noInvestigation(),
+        intelPrecheck: null,
         restriction: null,
         activeRestriction: null,
         infrastructure: null,
@@ -459,7 +517,8 @@ export class VerificationPipeline {
         retryable: false,
         signals: [],
         zeroPointFindings: [],
-        investigation: { triggered: false, completed: false, unavailable: [] },
+        investigation: noInvestigation(),
+        intelPrecheck: null,
         restriction: null,
         activeRestriction: null,
         infrastructure: null,
@@ -482,7 +541,8 @@ export class VerificationPipeline {
         retryable: false,
         signals: [],
         zeroPointFindings: [],
-        investigation: { triggered: false, completed: false, unavailable: [] },
+        investigation: noInvestigation(),
+        intelPrecheck: null,
         restriction: null,
         activeRestriction: null,
         infrastructure: null,
@@ -511,7 +571,8 @@ export class VerificationPipeline {
         retryable: false,
         signals: [],
         zeroPointFindings: [],
-        investigation: { triggered: false, completed: false, unavailable: [] },
+        investigation: noInvestigation(),
+        intelPrecheck: null,
         restriction: null,
         activeRestriction,
         infrastructure: null,
@@ -520,6 +581,13 @@ export class VerificationPipeline {
       this.logAudit(outcome, subject, null, options.clientIp ?? null, nowMs());
       return outcome;
     }
+
+    /* ---- Exact-domain live intelligence precheck (Phase 6G) -------- */
+    /* Read-only projection over the persisted Phase 6B ledger. The EXACT
+     * normalized hostname is used (never the registrable root); a fresh
+     * current claim may trigger the EXISTING Phase-B investigation below,
+     * but contributes ZERO points and never classifies/blocks by itself. */
+    const intelPrecheck = this.runIntelPrecheck(normalized.domain, nowMs());
 
     /* ---- EX-16 internal velocity: domain submission observation ---- */
     /* The first eligible submission is recorded BEFORE its own velocity
@@ -561,7 +629,8 @@ export class VerificationPipeline {
         retryable: false,
         signals: [],
         zeroPointFindings: [],
-        investigation: { triggered: false, completed: false, unavailable: [] },
+        investigation: noInvestigation(),
+        intelPrecheck,
         restriction: null,
         activeRestriction: null,
         infrastructure: { ...infrastructureSnapshot, isCatchAll: null, smtpProbeStatus: null },
@@ -582,7 +651,8 @@ export class VerificationPipeline {
         retryable: false,
         signals: [],
         zeroPointFindings: [],
-        investigation: { triggered: false, completed: false, unavailable: [] },
+        investigation: noInvestigation(),
+        intelPrecheck,
         restriction: null,
         activeRestriction: null,
         infrastructure: { ...infrastructureSnapshot, isCatchAll: null, smtpProbeStatus: null },
@@ -621,13 +691,33 @@ export class VerificationPipeline {
     const preliminary = scoreRiskEvidence(preliminaryEvidence);
 
     /* ---- Investigation trigger (70 = investigate, not block) -------- */
-    const investigation: InvestigationOutcome = { triggered: false, completed: false, unavailable: [] };
+    /* Phase 6G: a CURRENT FRESH exact-hostname claim from an eligible
+     * registered source is a SECOND, independent trigger. The claim adds
+     * ZERO points and cannot alter the score, restriction or outcome
+     * vocabulary — it only causes the EXISTING Phase-B completion checks to
+     * run. Stale, degraded and withdrawn claims never trigger, and a claim
+     * never enables SMTP: the prober stays exactly as configured. */
+    const riskTriggered = preliminary.score >= preliminary.threshold;
+    const claimTriggered = intelPrecheck.eligibleCurrentClaim;
+    const investigation: InvestigationOutcome = {
+      triggered: riskTriggered || claimTriggered,
+      completed: false,
+      unavailable: [],
+      trigger:
+        riskTriggered && claimTriggered
+          ? 'BOTH'
+          : riskTriggered
+            ? 'RISK_THRESHOLD'
+            : claimTriggered
+              ? 'CURRENT_INTELLIGENCE_CLAIM'
+              : 'NONE',
+      smtpAttempted: false,
+    };
     let probe: SmtpProbeResult | null = null;
     let enterpriseDetermination: boolean | null = null;
     let finalEvidence = preliminaryEvidence;
 
-    if (preliminary.score >= preliminary.threshold) {
-      investigation.triggered = true;
+    if (investigation.triggered) {
       /* Complete EVERY remaining applicable check — no skipping because the
        * threshold was reached; a valid negative deduction (enterprise −20)
        * may still bring the final score below the threshold. */
@@ -639,6 +729,7 @@ export class VerificationPipeline {
        * verified the MX host. A single pass: never re-run, never loop. */
       if (this.smtpProber !== null && enterpriseDetermination !== true) {
         probe = await this.probeCatchAll(rootDomain, infrastructureSnapshot.primaryMxHost);
+        investigation.smtpAttempted = probe.attempted;
         if (catchAllStateFromProbe(probe) === 'unavailable') investigation.unavailable.push('SMTP_CATCH_ALL');
       } else {
         investigation.unavailable.push('SMTP_CATCH_ALL');
@@ -683,6 +774,7 @@ export class VerificationPipeline {
       signals: finalScore.findings,
       zeroPointFindings: finalScore.findings.filter((finding) => finding.points === 0),
       investigation,
+      intelPrecheck,
       restriction,
       activeRestriction: null,
       infrastructure: { ...infrastructureSnapshot, isCatchAll: probe === null ? null : probe.isCatchAll, smtpProbeStatus: probe === null ? null : probe.status },
@@ -757,6 +849,33 @@ export class VerificationPipeline {
     });
     this.inFlightInspections.set(domain, promise);
     return promise;
+  }
+
+  /**
+   * Phase 6G: run the read-only exact-hostname precheck. An implementation
+   * failure degrades to an explicit SOURCE_DATA_UNAVAILABLE result — it never
+   * throws into verification, never contributes points and never manufactures
+   * suspicion. The precheck itself performs no network, DNS or SMTP activity.
+   */
+  private runIntelPrecheck(hostname: string, now: number): IntelPrecheckResult {
+    try {
+      return this.intelPrecheck.check(hostname, now);
+    } catch (error) {
+      const diagnostic = `live intelligence precheck failed: ${diagnosticMessage(error)}`;
+      this.diagnostics(diagnostic);
+      return {
+        hostname,
+        state: 'SOURCE_DATA_UNAVAILABLE',
+        allSourcesAvailable: false,
+        matchedSourceIds: [],
+        eligibleCurrentClaim: false,
+        triggerInvestigation: false,
+        evaluatedAt: now,
+        freshnessWindowMs: DEFAULT_SOURCE_FRESHNESS_WINDOW_MS,
+        sources: [],
+        diagnostic,
+      };
+    }
   }
 
   /** In-flight dedup for outbound probes: at most one probe per (domain, MX host) at a time. */
@@ -1082,6 +1201,8 @@ export class VerificationPipeline {
     signals: RiskSignalFinding[];
     zeroPointFindings: RiskSignalFinding[];
     investigation: InvestigationOutcome;
+    /** Phase 6G internal precheck metadata (null when no ordinary verification ran). */
+    intelPrecheck: IntelPrecheckResult | null;
     restriction: RestrictionOutcome | null;
     activeRestriction: TemporaryRestrictionRecord | null;
     infrastructure: VerificationInfrastructure | null;
@@ -1101,6 +1222,7 @@ export class VerificationPipeline {
       signals: parts.signals,
       zeroPointFindings: parts.zeroPointFindings,
       investigation: parts.investigation,
+      intelPrecheck: parts.intelPrecheck,
       restriction: parts.restriction,
       activeRestriction: parts.activeRestriction,
       infrastructure: parts.infrastructure,

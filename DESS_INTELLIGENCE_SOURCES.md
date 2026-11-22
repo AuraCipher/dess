@@ -1145,3 +1145,111 @@ any code change.
   responsible for having the right to use it. DESS does not redistribute it.
 - OD-02 and OD-03 remain **OPEN**. OD-12, EX-16 and the immutable blueprint
   are untouched. Permanent automatic classification remains **DISABLED**.
+
+## 14. Phase 6G — live exact-hostname precheck during email verification (2026-11-22)
+
+### 14.1 Purpose and boundary
+
+Phase 6G connects the persisted Phase 6B evidence ledger to the existing
+Phase-B investigation. Ordinary verification now asks, read-only, whether the
+**exact normalized hostname** currently has an eligible source claim. A fresh
+current claim can cause the checks that already exist to run; it is never a
+classification, block, allow decision or score.
+
+The precheck service lives in `src/core/intel-precheck/` and is composed by
+`VerificationPipeline` over the same `LocalStore`. It performs no ingestion,
+no startup or scheduled sync, no network/DNS/SMTP activity and no write. Every
+check is one bounded indexed exact-hostname lookup plus one freshness read per
+eligible source; no result cache exists. An injected `intelPrecheck` seam is
+available for tests.
+
+### 14.2 Eligible registry sources
+
+| Source ID | Role | Qualification | Classification support | Enforcement |
+|---|---|---|---|---|
+| `DESS-SRC-002` | FakeFilter (`PRIMARY_EVIDENCE_FEED`) | `QUALIFIED` | `EVIDENCE_SUPPORT_ONLY` | `INELIGIBLE` |
+| `DESS-SRC-003` | Source C (`SUPPORTING_ONLY_FEED`) | `SUPPORTING_ONLY` | `EVIDENCE_SUPPORT_ONLY` | `INELIGIBLE` |
+
+The closed source-ID list and the registry predicate are the only authority.
+Operator-provided domains/emails, unknown IDs, mirrors/aggregators and future
+descriptors are not live-precheck sources. The pair remains
+`POTENTIAL_CORRELATION`: simultaneous listings are not independent
+corroboration and add no points.
+
+### 14.3 Matching semantics
+
+Matching is **exact canonical hostname only**, using the same normalization and
+`validateSourceHostname` convention as ingestion (full ASCII domain, punycode
+for IDNs). There is no root/parent/child/sibling inheritance, no wildcard
+matching, no broadening and no fallback to the registrable domain. The
+operator's own input can never become a source.
+
+### 14.4 Claim states
+
+A claim is current only when the source has a latest validated and activated
+snapshot, the exact hostname has `present_in_current = 1`, that row's
+`snapshot_id` matches the active snapshot, and the source's existing 72-hour
+freshness state is `FRESH` (age ≤ window). Typed states:
+
+- `CURRENT_FRESH_CLAIM` — all of the above hold;
+- `CURRENT_STALE_CLAIM` — current row, source older than the window;
+- `DEGRADED_LAST_GOOD_CLAIM` — last-good data exists but the latest sync
+  failed, or the current view is inconsistent with the active snapshot;
+- `WITHDRAWN_HISTORICAL_CLAIM` — listed in history, absent from the active
+  snapshot;
+- `NEVER_LISTED` — every eligible source is usable and none lists it;
+- `SOURCE_DATA_UNAVAILABLE` — no usable source data or a lookup failure;
+- `NO_ELIGIBLE_SOURCE_CLAIM` — the registry exposed no live-eligible source.
+
+Aggregate precedence is fresh > stale > degraded > withdrawn. Missing source
+data is never treated as legitimacy; all usable and absent is required for
+`NEVER_LISTED`. A inconsistent current row is reported as degraded, never
+current.
+
+### 14.5 Pipeline trigger and zero-point rule
+
+Phase-B investigation runs when the preliminary score is at least 70 **or** a
+`CURRENT_FRESH_CLAIM` exists. `investigation.trigger` records
+`RISK_THRESHOLD`, `CURRENT_INTELLIGENCE_CLAIM`, `BOTH` or `NONE`;
+`investigation.smtpAttempted` records whether the existing opt-in prober
+actually attempted a session. Stale, degraded and withdrawn claims never
+trigger.
+
+The claim adds **zero points** and no signal. Scores, weights, thresholds,
+outcome categories, restriction scope/duration/corroboration, permanent lists
+and allowlist precedence are unchanged. SMTP stays strictly opt-in: a claim
+never enables it, changes port 25, the random `dess_probe_*` recipient,
+timeouts, circuit breaker or duplicate-probe deduplication.
+
+### 14.6 Privacy, storage and operator CLI
+
+Typed precheck metadata is internal to `VerificationOutcome.intelPrecheck`
+(`null` on short-circuit outcomes) and is never exposed by `/v1/verify`; the
+public vocabulary is unchanged and no source ID, claim, evidence, score or
+cleartext email leaves the process. No new table, column or migration exists;
+the ledger remains the single source of evidence.
+
+Read-only inspection:
+
+```bash
+npm run precheck:intel -- --domain example.com
+npm run precheck:intel -- --domain example.com --json
+npm run precheck:intel -- --db /path/to/dess.sqlite --domain mail.example.com
+```
+
+The CLI validates exactly one exact hostname, prints the typed state and
+per-source claims, performs no network/DNS/SMTP/sync, writes nothing and exits
+2 on usage errors.
+
+### 14.7 Residual limitations
+
+- A listing is a claim/candidate signal, not proof of disposability. It only
+  causes the existing investigation to run.
+- Freshness is inherited from the Phase 6B 72-hour policy; there is no
+  per-hostname freshness or real-time source check.
+- `NEVER_LISTED` means only that the eligible persisted snapshots do not list
+  the exact hostname; unlisted sources and unscanned hostnames remain unknown.
+- Two sources remain potentially correlated, so co-listing is not
+  corroboration and still contributes zero points.
+- OD-02/OD-03 remain **OPEN**. OD-12/EX-16 and permanent automatic
+  classification remain untouched and **DISABLED**.

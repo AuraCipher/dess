@@ -2028,6 +2028,10 @@ export class LocalStore {
   /* Phase 6D: read-only reconciliation queries (no evidence mutation). */
   private stmtSelectSourceSnapshotById!: Database.Statement;
   private stmtSelectAllSourceEvidenceHostnames!: Database.Statement;
+  /* Phase 6G: bounded exact-hostname evidence projection. Statements are
+   * cached per source-ID arity only (the values are always bound); this is
+   * a prepared-statement cache, never a data/result cache. */
+  private readonly sourceEvidenceLookupStatements = new Map<number, Database.Statement>();
 
   /* Phase 6C: DESS-owned candidate-domain assessments (§8.18). */
   private stmtInsertDomainAssessment!: Database.Statement;
@@ -2126,6 +2130,7 @@ export class LocalStore {
     this.blockedMxHostsCache.clear();
     this.blockedMxIpsCache.clear();
     this.allowedDomainsCache.clear();
+    this.sourceEvidenceLookupStatements.clear();
     this.db.close();
   }
 
@@ -4019,6 +4024,48 @@ export class LocalStore {
       throw new TypeError('[DESS] hostname must be a non-empty string');
     }
     const rows = this.stmtSelectSourceEvidenceByHostname.all(hostname) as SourceEvidenceRow[];
+    return rows.map(mapEvidenceRow);
+  }
+
+  /**
+   * Phase 6G live-precheck projection: a BOUNDED, indexed exact-hostname
+   * lookup restricted to the supplied source IDs. One prepared statement is
+   * cached per arity (the source IDs are always bound parameters), so the
+   * verification hot path performs no SQL construction and no full-ledger
+   * scan. Snapshot freshness/activation is resolved separately by the
+   * caller, which compares `snapshotId` with the source's last-good snapshot;
+   * this method never widens a hostname and never mutates evidence.
+   */
+  public getSourceEvidenceForHostname(
+    hostname: string,
+    sourceIds: readonly string[],
+    limit = 64,
+  ): SourceDomainEvidenceRecord[] {
+    this.assertOpen();
+    const canonicalHostname = requireHostname(hostname, 'hostname');
+    if (!Array.isArray(sourceIds) || sourceIds.length === 0 || sourceIds.length > 16) {
+      throw new TypeError('[DESS] sourceIds must be a non-empty array of at most 16 source IDs');
+    }
+    for (const sourceId of sourceIds) {
+      if (typeof sourceId !== 'string' || sourceId.length === 0) {
+        throw new TypeError('[DESS] sourceIds must contain non-empty strings');
+      }
+    }
+    if (!Number.isInteger(limit) || limit <= 0 || limit > 256) {
+      throw new TypeError('[DESS] limit must be a positive integer no greater than 256');
+    }
+    let statement = this.sourceEvidenceLookupStatements.get(sourceIds.length);
+    if (statement === undefined) {
+      const placeholders = sourceIds.map(() => '?').join(', ');
+      statement = this.db.prepare(`
+        SELECT rowid AS id, * FROM source_domain_evidence
+        WHERE canonical_hostname = ? AND source_id IN (${placeholders})
+        ORDER BY present_in_current DESC, dess_first_observed DESC, rowid DESC
+        LIMIT ?
+      `);
+      this.sourceEvidenceLookupStatements.set(sourceIds.length, statement);
+    }
+    const rows = statement.all(canonicalHostname, ...sourceIds, limit) as SourceEvidenceRow[];
     return rows.map(mapEvidenceRow);
   }
 
