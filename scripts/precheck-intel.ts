@@ -34,7 +34,7 @@ const LOG_TAG = '[DESS]';
 const USAGE_TEXT = [
   'Usage: tsx scripts/precheck-intel.ts --domain <hostname> [options]',
   '  --domain <hostname>  exact hostname to precheck (required; no parent/root matching)',
-  '  --db <path>          SQLite database file (default: the LocalStore module default)',
+  '  --db <path>          SQLite database file (default: <project>/src/core/data/dess.sqlite)',
   '  --json               machine-readable JSON output',
 ].join('\n');
 

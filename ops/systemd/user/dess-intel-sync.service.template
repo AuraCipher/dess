@@ -1,0 +1,9 @@
+[Unit]
+Description=DESS intelligence source synchronization (FakeFilter, Source C)
+Documentation=file://@PROJECT_ROOT@/DESS_INTELLIGENCE_SOURCES.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=@PROJECT_ROOT@
+ExecStart=@NODE_EXECUTABLE@ @RUNNER_PATH@
+TimeoutStartSec=15min

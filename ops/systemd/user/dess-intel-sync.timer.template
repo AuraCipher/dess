@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily DESS intelligence source synchronization
+Documentation=file://@PROJECT_ROOT@/DESS_INTELLIGENCE_SOURCES.md
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=20m
+Unit=dess-intel-sync.service
+
+[Install]
+WantedBy=timers.target

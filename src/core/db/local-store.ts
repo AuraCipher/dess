@@ -51,11 +51,15 @@
  * surfaces.
  */
 
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { isIP } from 'node:net';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
+import {
+  DEFAULT_DATABASE_PATH,
+  prepareDatabaseParent,
+} from './database-path';
 import type { DnsInspectionResult, DnsQueryStatus, MxRecordInfo } from '../engine/dns-intel';
 import {
   VERIFICATION_OUTCOME_CATEGORIES,
@@ -96,8 +100,13 @@ const MODULE_DIR: string =
 
 /** Default schema.sql location (beside this module in source and dist layouts). */
 export const DEFAULT_SCHEMA_PATH: string = join(MODULE_DIR, 'schema.sql');
-/** Default database path: src/core/data/dess.sqlite (locked name, §1.2). */
-export const DEFAULT_DATABASE_PATH: string = join(MODULE_DIR, '..', 'data', 'dess.sqlite');
+/**
+ * Canonical database path (Phase 6H): project-root-resolved
+ * `<project>/src/core/data/dess.sqlite` from BOTH source and compiled layouts.
+ * Re-exported here for existing callers; the resolver lives in
+ * `./database-path.ts`.
+ */
+export { DEFAULT_DATABASE_PATH };
 /** Default seed list: src/core/data/seed-domains.txt (OD-03 open: comments-only). */
 export const DEFAULT_SEED_PATH: string = join(MODULE_DIR, '..', 'data', 'seed-domains.txt');
 
@@ -106,7 +115,7 @@ export const DEFAULT_SEED_PATH: string = join(MODULE_DIR, '..', 'data', 'seed-do
 /* ------------------------------------------------------------------ */
 
 export interface LocalStoreOptions {
-  /** Path of the SQLite database file (default: module-relative src/core/data/dess.sqlite). */
+  /** Path of the SQLite database file (default: project-root src/core/data/dess.sqlite). */
   databasePath?: string;
   /** Path of schema.sql (default: beside this module). */
   schemaPath?: string;
@@ -2067,7 +2076,7 @@ export class LocalStore {
 
     let db: Database.Database | undefined;
     try {
-      mkdirSync(dirname(this.databasePath), { recursive: true });
+      prepareDatabaseParent(this.databasePath);
       db = new Database(this.databasePath);
       const journalMode = db.pragma('journal_mode = WAL', { simple: true });
       if (journalMode !== 'wal') {

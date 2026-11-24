@@ -1253,3 +1253,186 @@ per-source claims, performs no network/DNS/SMTP/sync, writes nothing and exits
   corroboration and still contributes zero points.
 - OD-02/OD-03 remain **OPEN**. OD-12/EX-16 and permanent automatic
   classification remain untouched and **DISABLED**.
+
+## 15. Phase 6H — optional daily synchronization, canonical database and overlap locking (2026-11-24)
+
+### 15.1 Purpose and boundary
+
+The earlier phase records that state "no scheduler/timer" describe the posture
+of those phases. Phase 6H adds an optional, operator-activated scheduler as
+documented here; it does not retroactively change the historical scope of
+Phases 6A–6G.
+
+Phase 6H makes the existing Phase 6B refresh **optional and schedulable** and
+gives every local component ONE database location. It does not add a source,
+evidence semantics, classification authority, enforcement, scoring, velocity
+or outcome behavior. The existing importer, registry, parsers, snapshot ledger,
+withdrawal rules and 72-hour freshness policy remain authoritative; the new
+code only resolves the database, sequences one bounded attempt per source and
+prevents overlapping manual/scheduled runs.
+
+Synchronized sources are exactly, in registry order:
+
+| Order | Source ID | Name | Role | Qualification |
+|---|---|---|---|---|
+| 1 | `DESS-SRC-002` | FakeFilter | `PRIMARY_EVIDENCE_FEED` | `QUALIFIED` |
+| 2 | `DESS-SRC-003` | Source C | `SUPPORTING_ONLY_FEED` | `SUPPORTING_ONLY` |
+
+Castle, Source A, FFraud, operator input, mirrors/aggregators and MaxMind are
+**not** synchronized. MaxMind GeoLite2-ASN stays manually operator-supplied
+(OD-18 remains **OPEN**). No import runs during `EmailShield` construction,
+startup, verification, live precheck, reconciliation or an HTTP request.
+Imported evidence remains `EVIDENCE_SUPPORT_ONLY` and `INELIGIBLE` for
+enforcement; `POTENTIAL_CORRELATION` is unchanged.
+
+### 15.2 ONE canonical database
+
+`src/core/db/database-path.ts` resolves the default from the **project root**
+(a bounded upward search for `package.json`), independent of the shell's current
+working directory and of whether the code runs from source or `dist`:
+
+```text
+<project>/src/core/data/dess.sqlite
+```
+
+`LocalStore` uses `DEFAULT_DATABASE_PATH` when no path is supplied. The runtime,
+standalone API, `sync:intel`, `verify:intel`, `precheck:intel`,
+`reconcile:intel`, status reporting and the scheduled runner therefore share
+the same file by default. Explicit `--db`/`databasePath` values remain
+authoritative and are resolved to absolute paths. `prepareDatabaseParent()`
+creates and validates the selected parent so a wrong path fails with a local
+diagnostic instead of silently creating a database elsewhere. The resolved path
+is local operational diagnostics only and never appears in the public
+verification API. The former ignored `dist/src/core/data/dess.sqlite` is
+superseded; it was not migrated, deleted or treated as a second canonical
+store.
+
+### 15.3 Daily runner and source order
+
+`src/core/sync/scheduled-sync.ts` calls the existing
+`runIntelSourceImport` exactly **once per source per run**, sequentially in
+registry order, with no retry or second attempt. FakeFilter is attempted first;
+its failure does not prevent Source C, and Source C failure cannot undo
+FakeFilter's committed snapshot. `scripts/scheduled-sync-intelligence.ts` is
+the one-shot entry point used by systemd and manual testing: it resolves the
+canonical path, takes a run-level lock, opens one store, emits structured
+events and always closes/releases.
+
+The runner never accepts an empty feed as success. Empty/malformed/oversized
+artifacts fail (`EMPTY_FEED` for FakeFilter, `EMPTY` for Source C), leave
+history intact and preserve last-good. There is no mass withdrawal on failure.
+
+### 15.4 Statuses, failure isolation and last-good
+
+Per-source results use the closed vocabulary `SUCCEEDED`, `UNCHANGED`,
+`FAILED`, `SKIPPED`, `LOCKED` and record source ID, start/end/duration,
+snapshot ID, attempted artifact SHA-256/bytes, current entry count, freshness,
+sanitized failure code/message, last-good availability/snapshot and warning
+codes. The run is successful only when every required source is `SUCCEEDED`,
+`UNCHANGED` or `SKIPPED`; any `FAILED`/`LOCKED` source exits non-zero after the
+other source has still been attempted.
+
+The existing 72-hour policy is consumed unchanged: failed latest attempt with
+last-good data = `DEGRADED`; older than the window = `STALE`; no successful
+snapshot = `NEVER_SYNCED`; the boundary is inclusive. A failed attempt never
+erases snapshots, never withdraws the whole feed and never replaces last-good.
+
+### 15.5 Overlap locking
+
+`src/core/sync/sync-lock.ts` uses util-linux `flock` (`/usr/bin/flock`, with a
+PATH fallback). Lock identity is the absolute database path plus `run` or
+`source` + source ID; filenames contain only a truncated SHA-256 hash. The
+default directory is `$DESS_SYNC_LOCK_DIR` or
+`<tmpdir>/dess-intel-sync-locks`, always outside the repository. Acquisition is
+bounded (`--timeout`, default 0 = immediate); `BUSY` is reported as `LOCKED`,
+and an unusable facility is a sanitized `LOCK_UNAVAILABLE` failure. The holder
+keeps an exclusive lock while `cat` holds stdin; release closes stdin and the
+kernel drops the lock. A crashed holder is therefore recovered without PID
+heuristics, and a live holder's lock is never deleted.
+
+Scheduled runs take a run-level lock and a per-source lock. Manual
+`sync:intel` takes the same per-source locks, so manual/scheduled overlap on
+the same source/database cannot interleave while independent sources can still
+proceed. No Redis, external lock service, permanent lock file or in-repo state
+exists; lock files are inert and may remain.
+
+### 15.6 systemd user units and activation separation
+
+Tracked templates live in `ops/systemd/user/`:
+
+- `dess-intel-sync.service.template` — `Type=oneshot`, absolute
+  `WorkingDirectory`, explicit absolute
+  `ExecStart=<node> <project>/dist/scripts/scheduled-sync-intelligence.js`,
+  no login shell and no credentials, `TimeoutStartSec=15min`;
+- `dess-intel-sync.timer.template` — `OnCalendar=daily`, `Persistent=true`,
+  `RandomizedDelaySec=20m`, `Unit=dess-intel-sync.service`,
+  `WantedBy=timers.target`.
+
+Installed units live outside the repository in `~/.config/systemd/user/`.
+`scripts/intel-timer.ts` separates operations:
+
+```bash
+npm run timer:intel:install     # write units + daemon-reload; NEVER enable/start
+npm run timer:intel:validate    # structural + systemd-analyze verify
+npm run timer:intel:status      # read-only installed/enabled/active/next state
+npm run timer:intel:enable      # explicit enable --now
+npm run timer:intel:disable     # explicit disable --now
+npm run timer:intel:uninstall   # best-effort disable; remove only two files
+```
+
+`install` does not enable or start the timer, does not enable lingering, does
+not install a system-wide unit and writes no credentials. `uninstall` never
+removes unrelated units. This phase did **not** install, enable, start or
+activate the timer.
+
+### 15.7 Status visibility and operator commands
+
+```bash
+npm run sync:intel -- --status          # freshness/last-good/failure/entries
+npm run sync:intel -- --status --json   # machine-readable status
+npm run sync:intel                      # manual locked refresh (both sources)
+npm run sync:intel -- --source sourcec  # manual locked refresh (one source)
+npm run sync:intel:run                  # one-shot scheduled runner (both)
+```
+
+Status reports last success/attempt, last-good age and hours, snapshot ID and
+SHA-256, current entry count, last failure code/time, last-good availability,
+role/qualification/classification support/enforcement eligibility and the
+unchanged lineage state. `allSourcesAvailable` is operational availability,
+not legitimacy. Status works with the same canonical database unless `--db` is
+provided.
+
+### 15.8 Logging and privacy
+
+Scheduled/manual runner output is structured JSON events (`run_start`,
+`source_result`, `run_end`) with run ID, source ID, timestamps, duration,
+result, snapshot/hash, counts, failure code, freshness and last-good retention.
+Free-form messages are single-line sanitized and bounded. No secrets, emails,
+raw feed content or unbounded repository logs are written; systemd captures
+stdout/stderr in the user journal.
+
+### 15.9 Verification and residual limitations
+
+New tests: `tests/database-path.test.ts` (8), `tests/intel-scheduled-sync.test.ts`
+(13) and `tests/intel-systemd.test.ts` (9). They prove canonical/cwd-independent
+path identity, explicit override precedence, parent validation, registry order,
+exactly one attempt per source, bidirectional failure isolation, last-good and
+freshness preservation, empty-feed failure, lock busy/stale recovery, unit
+policy, install-without-activation separation, tamper rejection, read-only
+status and two-file-only uninstall, plus isolation from enforcement, scoring,
+velocity, classification and MaxMind (including static import checks and table
+counts). Full suite **847/847 across 23 files**
+(817 prior unweakened + 30), `tsc --noEmit` clean, production build clean,
+`npm ls --depth=0` unchanged (11 packages), secret scan and `git diff --check`
+clean, `systemd-analyze verify` passed on rendered units, and the blueprint MD5
+remains `ea6d7108586a5bb0e4d6c7928a10fd3e`.
+
+Residual limitations: locks coordinate only processes on the same host and lock
+root; `flock` is an external util-linux dependency; the timer needs a running
+user systemd manager and is deliberately not enabled by `install`; daily
+scheduling follows the user's local timezone and `Persistent=true` catches up
+after downtime; one attempt per run means no retry/backoff or alert channel
+beyond exit status/journal; feeds can drift or be unavailable; scheduling
+grants no classification authority or independent corroboration. OD-02/OD-03/
+OD-18 remain **OPEN**, and permanent automatic classification remains
+**DISABLED**.

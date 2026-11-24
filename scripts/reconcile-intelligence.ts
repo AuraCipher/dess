@@ -39,7 +39,7 @@ const LOG_TAG = '[DESS]';
 
 const USAGE_TEXT = [
   'Usage: tsx scripts/reconcile-intelligence.ts [options]',
-  '  --db <path>          SQLite database file (default: the LocalStore module default)',
+  '  --db <path>          SQLite database file (default: <project>/src/core/data/dess.sqlite)',
   '  --source <name>      fakefilter | sourcec | all (default: all)',
   '  --domain <host>      reconcile ONE exact hostname (even when never listed)',
   `  --limit <n>          bounded batch size (default ${DEFAULT_RECONCILE_LIMIT}; max ${MAX_RECONCILE_LIMIT})`,

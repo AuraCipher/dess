@@ -47,7 +47,7 @@ const LOG_TAG = '[DESS]';
 
 const USAGE_TEXT = [
   'Usage: tsx scripts/verify-intelligence.ts [options]',
-  '  --db <path>        SQLite database file (default: the LocalStore module default)',
+  '  --db <path>        SQLite database file (default: <project>/src/core/data/dess.sqlite)',
   '  --source <name>    fakefilter | sourcec | all (default: all)',
   '  --domain <host>    assess ONE exact hostname listed in a current snapshot',
   '  --input-file <p>   read operator-supplied domains/emails (default: dry-run)',
