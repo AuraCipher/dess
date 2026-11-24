@@ -7,6 +7,7 @@
  * reader never writes, never renames and never deletes the operator's file.
  */
 
+import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
@@ -22,6 +23,12 @@ export interface OperatorInputFileResult extends OperatorInputParseResult {
   readonly filePath: string;
   /** Size reported by `stat`, or null when the file could not be inspected. */
   readonly fileBytes: number | null;
+  /**
+   * Lowercase SHA-256 of the EXACT bytes that were read, or null when the file
+   * could not be read. This is the frozen operator-input identity stored in a
+   * campaign; it is never derived from the parsed/normalized candidates.
+   */
+  readonly fileSha256: string | null;
 }
 
 function failed(filePath: string, message: string): OperatorInputFileResult {
@@ -31,6 +38,7 @@ function failed(filePath: string, message: string): OperatorInputFileResult {
     candidates: [],
     filePath,
     fileBytes: null,
+    fileSha256: null,
     stats: {
       totalRecordsDetected: 0,
       validDomainRecords: 0,
@@ -104,6 +112,7 @@ export function readOperatorInputFile(
     return { ...failed(filePath, 'Input file could not be read.'), fileBytes: size };
   }
 
+  const fileSha256 = createHash('sha256').update(buffer).digest('hex');
   const parsed = parseOperatorInput(buffer, options);
-  return { ...parsed, filePath, fileBytes: size };
+  return { ...parsed, filePath, fileBytes: size, fileSha256 };
 }

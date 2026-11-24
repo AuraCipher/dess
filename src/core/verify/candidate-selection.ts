@@ -87,6 +87,19 @@ function resolveLimit(limit: number | undefined): number {
   return value;
 }
 
+/**
+ * Campaign-only selection bounds. Phase 6C's `selectVerificationCandidates`
+ * stays capped at MAX_CANDIDATE_LIMIT; this separate contract lets a campaign
+ * freeze a larger explicit selection (including `--all`) under its own hard
+ * memory cap, without weakening the interactive command's bound.
+ */
+export interface CandidatePoolSelection {
+  /** Requested candidate limit; null means an explicit unbounded selection. */
+  limit: number | null;
+  /** Hard cap for the frozen selection (campaign memory safety). */
+  maxItems: number;
+}
+
 function resolveDomainFilter(domain: string | undefined): { input: string | null; normalized: string | null } {
   if (domain === undefined) return { input: null, normalized: null };
   const validated = validateSourceHostname(domain);
@@ -96,15 +109,15 @@ function resolveDomainFilter(domain: string | undefined): { input: string | null
   return { input: domain, normalized: validated.canonicalHostname };
 }
 
-/**
- * Selects candidates from the latest activated snapshots. Pure read-only; the
- * caller decides whether to assess, dry-run or just display the preview.
- */
-export function selectVerificationCandidates(
-  options: CandidateSelectionOptions,
-): CandidateSelectionResult {
+interface CollectedCandidates {
+  sorted: VerificationCandidate[];
+  sources: CandidateSourceStatus[];
+  domain: string | null;
+}
+
+/** Reads and merges all eligible candidates; no limit is applied here. */
+function collectVerificationCandidates(options: CandidateSelectionOptions): CollectedCandidates {
   const sourceIds = resolveSourceIds(options.sourceIds);
-  const limit = resolveLimit(options.limit);
   const domainFilter = resolveDomainFilter(options.domain);
 
   const sources: CandidateSourceStatus[] = [];
@@ -202,15 +215,80 @@ export function selectVerificationCandidates(
   const sorted = [...byHostname.values()].sort((a, b) =>
     a.canonicalHostname < b.canonicalHostname ? -1 : a.canonicalHostname > b.canonicalHostname ? 1 : 0,
   );
-  const availableCount = sorted.length;
+
+  return { sorted, sources, domain: domainFilter.normalized };
+}
+
+/**
+ * Selects a bounded Phase 6C batch from the latest activated snapshots.
+ * Pure read-only; the caller decides whether to assess, dry-run or just
+ * display the preview.
+ */
+export function selectVerificationCandidates(
+  options: CandidateSelectionOptions,
+): CandidateSelectionResult {
+  const limit = resolveLimit(options.limit);
+  const { sorted, sources, domain } = collectVerificationCandidates(options);
   const candidates = sorted.slice(0, limit);
 
   return {
     candidates,
-    availableCount,
+    availableCount: sorted.length,
     selectedCount: candidates.length,
-    truncatedCount: availableCount - candidates.length,
+    truncatedCount: sorted.length - candidates.length,
     sources,
-    domain: domainFilter.normalized,
+    domain,
+  };
+}
+
+/**
+ * Campaign-only candidate selection. It shares the exact same extraction and
+ * exact-hostname merge logic as Phase 6C, but its bound is supplied by the
+ * campaign caller: either an explicit limit or `null` for `--all`, always
+ * under a hard selection cap. A request that would exceed the cap is rejected
+ * rather than silently truncated.
+ */
+export function selectVerificationCandidatePool(
+  options: CandidateSelectionOptions,
+  selection: CandidatePoolSelection,
+): CandidateSelectionResult {
+  if (selection === null || typeof selection !== 'object') {
+    throw new VerificationUsageError('INVALID_LIMIT', 'candidate pool selection must be an object');
+  }
+  if (!Number.isInteger(selection.maxItems) || selection.maxItems <= 0) {
+    throw new VerificationUsageError('INVALID_LIMIT', 'candidate pool maxItems must be a positive integer');
+  }
+  let limit: number | null;
+  if (selection.limit === null) {
+    limit = null;
+  } else {
+    if (!Number.isInteger(selection.limit) || selection.limit <= 0) {
+      throw new VerificationUsageError('INVALID_LIMIT', 'limit must be a positive integer');
+    }
+    if (selection.limit > selection.maxItems) {
+      throw new VerificationUsageError(
+        'INVALID_LIMIT',
+        `limit must not exceed ${selection.maxItems} campaign candidates`,
+      );
+    }
+    limit = selection.limit;
+  }
+
+  const { sorted, sources, domain } = collectVerificationCandidates(options);
+  if (limit === null && sorted.length > selection.maxItems) {
+    throw new VerificationUsageError(
+      'SELECTION_TOO_LARGE',
+      `the unbounded selection contains ${sorted.length} candidates, above the campaign cap of ${selection.maxItems}; use --limit`,
+    );
+  }
+  const candidates = limit === null ? sorted : sorted.slice(0, limit);
+
+  return {
+    candidates,
+    availableCount: sorted.length,
+    selectedCount: candidates.length,
+    truncatedCount: sorted.length - candidates.length,
+    sources,
+    domain,
   };
 }

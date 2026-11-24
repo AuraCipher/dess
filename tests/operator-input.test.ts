@@ -29,7 +29,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -473,6 +473,9 @@ describe('Phase 6F — bounded local file reader', () => {
     const result = readOperatorInputFile(path);
     expect(result.ok).toBe(true);
     expect(result.fileBytes).toBeGreaterThan(0);
+    expect(result.fileSha256).toBe(
+      createHash('sha256').update('example.com\nperson@example.org\n', 'utf8').digest('hex'),
+    );
     expect(hostnames(result)).toEqual(['example.com', 'example.org']);
   });
 
