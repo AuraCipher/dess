@@ -10,6 +10,7 @@
  */
 
 import type {
+  AssessmentCampaignProgress,
   DomainAssessmentFreshness,
   DomainAssessmentFreshnessState,
 } from '../../db/local-store';
@@ -23,10 +24,19 @@ import type { IntelSourceId } from '../../sync/types';
 import type {
   CandidateSourceStatus,
   VerificationCandidate,
+  VerificationDnsInspector,
 } from '../types';
 
 /** Planned default campaign bound; `--all` is required for a larger run. */
 export const DEFAULT_CAMPAIGN_LIMIT = 500;
+
+/** Runner defaults (Phase 6I directive): conservative, no SMTP, no retries. */
+export const DEFAULT_CAMPAIGN_CONCURRENCY = 2;
+export const MAX_CAMPAIGN_CONCURRENCY = 4;
+export const DEFAULT_CAMPAIGN_LEASE_MS = 10 * 60 * 1000;
+export const MAX_CAMPAIGN_LEASE_MS = 6 * 60 * 60 * 1000;
+/** Documented cooperative-interruption process exit code. */
+export const CAMPAIGN_INTERRUPTED_EXIT_CODE = 130;
 
 /** Campaign origin, matching the persisted schema vocabulary. */
 export type CampaignSelectionOrigin = 'SOURCE_SNAPSHOT' | 'OPERATOR_INPUT';
@@ -152,4 +162,48 @@ export interface CampaignFreshnessStore {
     hostname: string,
     options?: { nowMs?: number; freshnessWindowMs?: number },
   ): DomainAssessmentFreshness;
+}
+
+/**
+ * Campaign runner configuration. SMTP is intentionally absent: bulk campaigns
+ * can never probe port 25; that stays in the explicit single/batch Phase 6C
+ * command. There is also no retry option — failures wait for an explicit
+ * operator `--retry-failed`.
+ */
+export interface CampaignRunnerOptions {
+  readonly dns: VerificationDnsInspector;
+  /** Bounded in-flight assessments (default 2; max 4). */
+  readonly concurrency?: number;
+  /** Lease duration for one claimed candidate (default 10 min). */
+  readonly leaseMs?: number;
+  /** Injectable clock (Unix ms); default Date.now(). */
+  readonly clock?: () => number;
+  /** Cooperative shutdown: no NEW candidates start; active work finishes. */
+  readonly signal?: AbortSignal;
+  readonly policyVersion?: string;
+  readonly implementationVersion?: string;
+  /** Called with a PERSISTENT progress projection after every item. */
+  readonly onProgress?: (progress: AssessmentCampaignProgress) => void;
+}
+
+/** What happened during ONE runner invocation (resume included). */
+export interface CampaignRunReport {
+  readonly campaignId: string;
+  readonly interrupted: boolean;
+  /** Campaign-level fatal failure (claim/checkpoint machinery), if any. */
+  readonly fatalErrorCode: string | null;
+  /** Expired IN_PROGRESS checkpoints reclaimed before scheduling. */
+  readonly recoveredClaims: number;
+  /** Assessments started in this invocation. */
+  readonly attempted: number;
+  /** Successful assessment checkpoints committed in this invocation. */
+  readonly completed: number;
+  /** Failed item checkpoints committed in this invocation. */
+  readonly failed: number;
+  /** Candidates reused via SKIPPED_FRESH in this invocation. */
+  readonly skippedFresh: number;
+  /** Assessment rows (successful or not) committed with a checkpoint. */
+  readonly assessmentsPersisted: number;
+  /** Final persistent progress, never an in-memory guess. */
+  readonly progress: AssessmentCampaignProgress;
 }
