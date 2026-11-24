@@ -361,6 +361,8 @@ describe('Phase 5F-D — persistence and restart (§8.14)', () => {
           .map((row) => (row as { name: string }).name);
         const expected = [
           'allowed_domains',
+          'assessment_campaign_items',
+          'assessment_campaigns',
           'blocked_domains',
           'blocked_mx_hosts',
           'blocked_mx_ips',

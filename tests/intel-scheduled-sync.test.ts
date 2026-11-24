@@ -483,6 +483,8 @@ describe('isolation from enforcement, scoring, velocity and MaxMind', () => {
       'blocked_mx_hosts',
       'blocked_mx_ips',
       'allowed_domains',
+      'assessment_campaign_items',
+      'assessment_campaigns',
       'temporary_restrictions',
       'domain_assessments',
       'verification_logs',

@@ -406,3 +406,103 @@ CREATE INDEX IF NOT EXISTS idx_domain_assessments_hostname_time
 -- Batch/status scans in assessment order.
 CREATE INDEX IF NOT EXISTS idx_domain_assessments_created_at
     ON domain_assessments(created_at DESC);
+
+-- 15. Assessment campaigns (Phase 6I; DESS_DECISIONS.md §8.25). A campaign
+--     FREEZES an operator-selected candidate set at creation time. Later
+--     source synchronizations or operator-file edits cannot alter it. A
+--     campaign is orchestration metadata only: every observation still lives
+--     in the append-only domain_assessments table above, and no campaign row
+--     can block, allow, restrict, score or classify anything.
+CREATE TABLE IF NOT EXISTS assessment_campaigns (
+    campaign_id            TEXT PRIMARY KEY,
+    origin                 TEXT NOT NULL CHECK (origin IN ('SOURCE_SNAPSHOT','OPERATOR_INPUT')),
+    status                 TEXT NOT NULL CHECK (status IN ('READY','RUNNING','PAUSED','COMPLETED','COMPLETED_WITH_ERRORS','FAILED')),
+    source_ids             TEXT NOT NULL,           -- JSON string[]; operator = the single explicit origin marker
+    source_snapshot_ids    TEXT NOT NULL,           -- JSON string[]; operator must remain []
+    input_file_sha256      TEXT,                    -- operator input bytes hash; NULL for source snapshots
+    selection_limit        INTEGER,                 -- requested limit; NULL = explicit --all
+    available_count        INTEGER NOT NULL CHECK (available_count >= 0),
+    selected_count         INTEGER NOT NULL CHECK (selected_count >= 0),
+    truncated_count        INTEGER NOT NULL CHECK (truncated_count >= 0),
+    force_reassess         INTEGER NOT NULL DEFAULT 0 CHECK (force_reassess IN (0,1)),
+    retry_generation       INTEGER NOT NULL DEFAULT 0 CHECK (retry_generation >= 0),
+    created_at             INTEGER NOT NULL,
+    started_at             INTEGER,
+    paused_at              INTEGER,
+    completed_at           INTEGER,
+    updated_at             INTEGER NOT NULL,
+    last_failure_code      TEXT,
+    CHECK (selected_count <= available_count),
+    CHECK (truncated_count = available_count - selected_count),
+    CHECK (completed_at IS NULL OR completed_at >= created_at),
+    CHECK (
+        (origin = 'OPERATOR_INPUT' AND input_file_sha256 IS NOT NULL)
+        OR (origin = 'SOURCE_SNAPSHOT' AND input_file_sha256 IS NULL)
+    ),
+    CHECK (
+        (origin = 'OPERATOR_INPUT' AND source_snapshot_ids = '[]')
+        OR (origin = 'SOURCE_SNAPSHOT' AND source_snapshot_ids <> '[]')
+    )
+);
+
+CREATE INDEX IF NOT EXISTS idx_campaigns_status_updated
+    ON assessment_campaigns(status, updated_at DESC);
+
+-- 16. Per-candidate campaign checkpoints. The candidate's exact hostname,
+--     provenance and frozen selection position are stored here, so a resume
+--     never depends on current source evidence or the operator's file.
+--     `claim_token`/`correlation_id` implement expiring worker leases; the
+--     assessment row and this checkpoint are written in ONE transaction so the
+--     crash window (assessment committed without checkpoint) cannot occur.
+CREATE TABLE IF NOT EXISTS assessment_campaign_items (
+    campaign_id           TEXT NOT NULL,
+    canonical_hostname    TEXT NOT NULL,
+    position              INTEGER NOT NULL CHECK (position >= 0),
+    registrable_domain    TEXT NOT NULL,
+    origin                TEXT NOT NULL CHECK (origin IN ('SOURCE_SNAPSHOT','OPERATOR_INPUT')),
+    source_ids            TEXT NOT NULL,            -- JSON string[]
+    source_snapshot_ids   TEXT NOT NULL,            -- JSON string[]; operator must remain []
+    source_refs           TEXT NOT NULL,            -- JSON SourceAssessmentRef[]; operator must remain []
+    lineage_state         TEXT NOT NULL CHECK (lineage_state IN ('INDEPENDENT','SHARED_LINEAGE','POTENTIAL_CORRELATION','UNKNOWN')),
+    status                TEXT NOT NULL CHECK (status IN ('PENDING','IN_PROGRESS','COMPLETED','FAILED','SKIPPED_FRESH')),
+    attempts              INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    correlation_id        TEXT,                     -- planned attempt identity while claimed
+    assessment_id         TEXT,                     -- persisted assessment (or retained fresh assessment on SKIPPED_FRESH)
+    failure_code          TEXT,
+    claimed_at            INTEGER,
+    lease_expires_at      INTEGER,
+    claim_token           TEXT,
+    created_at            INTEGER NOT NULL,
+    updated_at            INTEGER NOT NULL,
+    completed_at          INTEGER,
+    PRIMARY KEY (campaign_id, canonical_hostname),
+    CHECK (
+        status <> 'IN_PROGRESS'
+        OR (claim_token IS NOT NULL AND correlation_id IS NOT NULL
+            AND claimed_at IS NOT NULL AND lease_expires_at IS NOT NULL)
+    ),
+    CHECK (
+        status IN ('COMPLETED','FAILED','SKIPPED_FRESH')
+        OR completed_at IS NULL
+    ),
+    CHECK (
+        status NOT IN ('COMPLETED','FAILED','SKIPPED_FRESH')
+        OR completed_at IS NOT NULL
+    ),
+    CHECK (status <> 'FAILED' OR failure_code IS NOT NULL),
+    CHECK (
+        origin <> 'OPERATOR_INPUT'
+        OR (source_snapshot_ids = '[]' AND source_refs = '[]' AND lineage_state = 'UNKNOWN')
+    ),
+    CHECK (origin <> 'SOURCE_SNAPSHOT' OR source_refs <> '[]')
+);
+
+-- Frozen deterministic execution order within one campaign.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_campaign_items_position
+    ON assessment_campaign_items(campaign_id, position);
+-- Eligible-claim scans and status counts.
+CREATE INDEX IF NOT EXISTS idx_campaign_items_campaign_status
+    ON assessment_campaign_items(campaign_id, status, position);
+-- Expiring-lease lookup for stale-claim recovery.
+CREATE INDEX IF NOT EXISTS idx_campaign_items_claim
+    ON assessment_campaign_items(campaign_id, status, lease_expires_at);

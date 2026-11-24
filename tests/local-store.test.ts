@@ -17,6 +17,8 @@ const DAY_MS = 86_400_000;
 
 const EXPECTED_TABLES = [
   'allowed_domains',
+  'assessment_campaign_items', // Phase 6I: frozen per-candidate campaign checkpoints
+  'assessment_campaigns', // Phase 6I: resumable campaign metadata
   'blocked_domains',
   'blocked_mx_hosts',
   'blocked_mx_ips',
@@ -33,6 +35,10 @@ const EXPECTED_TABLES = [
 ]; // Phase 5C + Phase 5F-A + Phase 5F-C + Phase 6B additions included; kept alphabetically sorted (test sorts the DB side).
 
 const EXPECTED_INDEXES = [
+  'idx_campaign_items_campaign_status', // Phase 6I: eligible-claim scans/status counts
+  'idx_campaign_items_claim', // Phase 6I: expired-lease recovery
+  'idx_campaign_items_position', // Phase 6I: frozen deterministic order
+  'idx_campaigns_status_updated', // Phase 6I: campaign status listing
   'idx_domain_assessments_created_at', // Phase 6C: assessment-order scans
   'idx_domain_assessments_hostname_time', // Phase 6C: exact-host latest/history lookup
   'idx_intelligence_asn_expires_at',

@@ -54,7 +54,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isIP } from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import {
   DEFAULT_DATABASE_PATH,
@@ -127,6 +127,14 @@ export interface LocalStoreOptions {
   retentionIntervalMs?: number;
   /** Auto-seed blocked_domains from the seed file when the table is empty (blueprint §5 item 11). Default: true. */
   autoSeedIfEmpty?: boolean;
+  /**
+   * Phase 6I: open an EXISTING database without applying the schema, seeding,
+   * retention/velocity sweeps or starting the retention timer. Used by the
+   * batch CLI's dry-run/status paths so a preview performs no database write
+   * and no database file is created as a side effect. Every write method still
+   * fails through SQLite's read-only connection. Default: false.
+   */
+  readonly?: boolean;
   /**
    * Per-field TTL policy for domain intelligence (Phase 5C). Partial: every
    * missing field keeps its DEFAULT_INTELLIGENCE_TTL value. All values must
@@ -1505,6 +1513,198 @@ export interface DomainAssessmentStatusSummary {
   failed: number;
 }
 
+/* ------------------------------------------------------------------ */
+/* Phase 6I: resumable assessment campaigns (§8.25)                    */
+/* ------------------------------------------------------------------ */
+
+/** Campaign origin: frozen source-snapshot candidates or an operator file. */
+export type AssessmentCampaignOrigin = 'SOURCE_SNAPSHOT' | 'OPERATOR_INPUT';
+/** Campaign lifecycle states (schema-enforced). */
+export type AssessmentCampaignStatus =
+  | 'READY'
+  | 'RUNNING'
+  | 'PAUSED'
+  | 'COMPLETED'
+  | 'COMPLETED_WITH_ERRORS'
+  | 'FAILED';
+/** Per-candidate checkpoint states (schema-enforced). */
+export type AssessmentCampaignItemStatus =
+  | 'PENDING'
+  | 'IN_PROGRESS'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'SKIPPED_FRESH';
+
+/** Conservative upper bound for a frozen campaign selection (memory safety). */
+export const MAX_CAMPAIGN_ITEMS = 1_000_000;
+/** Lease attempts per item; interrupted work is retried a bounded number of times. */
+export const DEFAULT_CAMPAIGN_ITEM_MAX_ATTEMPTS = 3;
+/** Explicit `--retry-failed` rounds permitted per campaign. */
+export const MAX_CAMPAIGN_RETRY_GENERATIONS = 3;
+
+/** Frozen candidate provenance copied into a campaign item. */
+export interface AssessmentCampaignCandidateInput {
+  canonicalHostname: string;
+  registrableDomain: string;
+  sourceIds: readonly string[];
+  sourceSnapshotIds: readonly string[];
+  sourceRefs: readonly SourceAssessmentRef[];
+  lineageState: EvidenceLineageState;
+}
+
+/** Campaign creation request; inserts the campaign and ALL items atomically. */
+export interface CreateAssessmentCampaignInput {
+  campaignId: string;
+  origin: AssessmentCampaignOrigin;
+  candidates: readonly AssessmentCampaignCandidateInput[];
+  /** Candidates available before the selection limit (>= candidates.length). */
+  availableCount: number;
+  /** Requested limit; null means the operator explicitly selected `--all`. */
+  selectionLimit: number | null;
+  forceReassess: boolean;
+  /** Operator-input bytes hash; required for OPERATOR_INPUT, forbidden otherwise. */
+  inputFileSha256?: string | null;
+  nowMs?: number;
+}
+
+/** Persisted campaign metadata (no candidate payload is exposed here). */
+export interface AssessmentCampaignRecord {
+  campaignId: string;
+  origin: AssessmentCampaignOrigin;
+  status: AssessmentCampaignStatus;
+  sourceIds: string[];
+  sourceSnapshotIds: string[];
+  inputFileSha256: string | null;
+  selectionLimit: number | null;
+  availableCount: number;
+  selectedCount: number;
+  truncatedCount: number;
+  forceReassess: boolean;
+  retryGeneration: number;
+  createdAt: number;
+  startedAt: number | null;
+  pausedAt: number | null;
+  completedAt: number | null;
+  updatedAt: number;
+  lastFailureCode: string | null;
+}
+
+/** One frozen per-candidate checkpoint. */
+export interface AssessmentCampaignItemRecord {
+  campaignId: string;
+  canonicalHostname: string;
+  position: number;
+  registrableDomain: string;
+  origin: AssessmentCampaignOrigin;
+  sourceIds: string[];
+  sourceSnapshotIds: string[];
+  sourceRefs: SourceAssessmentRef[];
+  lineageState: EvidenceLineageState;
+  status: AssessmentCampaignItemStatus;
+  attempts: number;
+  /** Planned attempt identity while claimed/after claim; never a persisted assessment. */
+  correlationId: string | null;
+  /** Persisted assessment ID (or the retained fresh assessment on SKIPPED_FRESH). */
+  assessmentId: string | null;
+  failureCode: string | null;
+  claimedAt: number | null;
+  leaseExpiresAt: number | null;
+  claimToken: string | null;
+  createdAt: number;
+  updatedAt: number;
+  completedAt: number | null;
+}
+
+/** Persistent progress projection; never derived from in-memory counters alone. */
+export interface AssessmentCampaignProgress {
+  campaignId: string;
+  origin: AssessmentCampaignOrigin;
+  status: AssessmentCampaignStatus;
+  sourceIds: string[];
+  sourceSnapshotIds: string[];
+  totalItems: number;
+  pending: number;
+  inProgress: number;
+  completed: number;
+  failed: number;
+  skippedFresh: number;
+  activeLeases: number;
+  expiredLeases: number;
+  retryGeneration: number;
+  forceReassess: boolean;
+  elapsedMs: number;
+  latestFailureCode: string | null;
+  createdAt: number;
+  startedAt: number | null;
+  pausedAt: number | null;
+  completedAt: number | null;
+  updatedAt: number;
+}
+
+export interface ClaimAssessmentCampaignItemOptions {
+  /** Lease duration for the claimed item (milliseconds). */
+  leaseMs: number;
+  /** Injectable clock (Unix ms); default Date.now(). */
+  nowMs?: number;
+  /** Injectable claim identity; default crypto.randomUUID(). */
+  claimToken?: string;
+  /** Planned assessment correlation ID; default crypto.randomUUID(). */
+  correlationId?: string;
+  /** Bounded attempts per item; default DEFAULT_CAMPAIGN_ITEM_MAX_ATTEMPTS. */
+  maxAttempts?: number;
+}
+
+export interface ClaimedAssessmentCampaignItem {
+  item: AssessmentCampaignItemRecord;
+  claimToken: string;
+  correlationId: string;
+}
+
+export interface CompleteAssessmentCampaignItemInput {
+  campaignId: string;
+  canonicalHostname: string;
+  claimToken: string;
+  /** The already-observed assessment to persist ATOMICALLY with the checkpoint. */
+  assessment: DomainAssessmentRecord;
+  nowMs?: number;
+}
+
+export interface CampaignItemCompletionResult {
+  item: AssessmentCampaignItemRecord;
+  assessmentId: string;
+  /** true when an identical completion had already committed (safe replay). */
+  idempotent: boolean;
+}
+
+export interface SkipAssessmentCampaignItemFreshInput {
+  campaignId: string;
+  canonicalHostname: string;
+  claimToken: string;
+  /** Latest successful assessment ID being reused (never fabricated). */
+  freshAssessmentId: string;
+  nowMs?: number;
+}
+
+export interface FailAssessmentCampaignItemInput {
+  campaignId: string;
+  canonicalHostname: string;
+  claimToken: string;
+  /** Sanitized stable failure code (never raw remote text). */
+  failureCode: string;
+  nowMs?: number;
+}
+
+export interface PrepareAssessmentCampaignRetryInput {
+  campaignId: string;
+  maxRetryGenerations?: number;
+  nowMs?: number;
+}
+
+export interface AssessmentCampaignRetryResult {
+  campaign: AssessmentCampaignRecord;
+  resetItems: number;
+}
+
 /* Raw row shape (snake_case mirrors schema.sql columns). */
 interface DomainAssessmentRow {
   assessment_id: string;
@@ -1547,6 +1747,50 @@ interface DomainAssessmentRow {
   classification_state: string;
   failure_code: string | null;
   failure_message: string | null;
+}
+
+interface AssessmentCampaignRow {
+  campaign_id: string;
+  origin: string;
+  status: string;
+  source_ids: string;
+  source_snapshot_ids: string;
+  input_file_sha256: string | null;
+  selection_limit: number | null;
+  available_count: number;
+  selected_count: number;
+  truncated_count: number;
+  force_reassess: number;
+  retry_generation: number;
+  created_at: number;
+  started_at: number | null;
+  paused_at: number | null;
+  completed_at: number | null;
+  updated_at: number;
+  last_failure_code: string | null;
+}
+
+interface AssessmentCampaignItemRow {
+  campaign_id: string;
+  canonical_hostname: string;
+  position: number;
+  registrable_domain: string;
+  origin: string;
+  source_ids: string;
+  source_snapshot_ids: string;
+  source_refs: string;
+  lineage_state: string;
+  status: string;
+  attempts: number;
+  correlation_id: string | null;
+  assessment_id: string | null;
+  failure_code: string | null;
+  claimed_at: number | null;
+  lease_expires_at: number | null;
+  claim_token: string | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
 }
 
 const ASSESSMENT_OUTCOMES: ReadonlySet<string> = new Set<DomainAssessmentOutcome>([
@@ -1721,6 +1965,229 @@ function mapAssessmentRow(row: DomainAssessmentRow): DomainAssessmentRecord {
     classificationState: 'NOT_CLASSIFIED',
     failureCode: row.failure_code,
     failureMessage: row.failure_message,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 6I campaign validation/mapping helpers                        */
+/* ------------------------------------------------------------------ */
+
+const CAMPAIGN_ORIGINS: ReadonlySet<string> = new Set(['SOURCE_SNAPSHOT', 'OPERATOR_INPUT']);
+const CAMPAIGN_STATUSES: ReadonlySet<string> = new Set([
+  'READY', 'RUNNING', 'PAUSED', 'COMPLETED', 'COMPLETED_WITH_ERRORS', 'FAILED',
+]);
+const CAMPAIGN_ITEM_STATUSES: ReadonlySet<string> = new Set([
+  'PENDING', 'IN_PROGRESS', 'COMPLETED', 'FAILED', 'SKIPPED_FRESH',
+]);
+
+function requirePositiveInteger(value: unknown, kind: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`${LOG_TAG} ${kind} must be a positive integer`);
+  }
+  return value;
+}
+
+function requireNullableSha256(value: unknown, kind: string): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/.test(value)) {
+    throw new Error(`${LOG_TAG} ${kind} must be a lowercase 64-character SHA-256 hex string`);
+  }
+  return value;
+}
+
+function requireCampaignOrigin(value: unknown): AssessmentCampaignOrigin {
+  if (typeof value !== 'string' || !CAMPAIGN_ORIGINS.has(value)) {
+    throw new Error(`${LOG_TAG} campaign origin "${String(value)}" is not a known origin`);
+  }
+  return value as AssessmentCampaignOrigin;
+}
+
+function requireCampaignStatus(value: unknown): AssessmentCampaignStatus {
+  if (typeof value !== 'string' || !CAMPAIGN_STATUSES.has(value)) {
+    throw new Error(`${LOG_TAG} campaign status "${String(value)}" is not a known status`);
+  }
+  return value as AssessmentCampaignStatus;
+}
+
+function requireCampaignItemStatus(value: unknown): AssessmentCampaignItemStatus {
+  if (typeof value !== 'string' || !CAMPAIGN_ITEM_STATUSES.has(value)) {
+    throw new Error(`${LOG_TAG} campaign item status "${String(value)}" is not a known status`);
+  }
+  return value as AssessmentCampaignItemStatus;
+}
+
+/** Stable, single-line failure codes only (never raw remote text). */
+function requireCampaignFailureCode(value: unknown, kind: string): string {
+  const code = requireNonEmptyString(value, kind, 128);
+  if (/[\r\n]/.test(code)) {
+    throw new Error(`${LOG_TAG} ${kind} must be a single-line sanitized code`);
+  }
+  return code;
+}
+
+interface NormalizedCampaignCandidate {
+  canonicalHostname: string;
+  registrableDomain: string;
+  sourceIds: string[];
+  sourceSnapshotIds: string[];
+  sourceRefs: SourceAssessmentRef[];
+  lineageState: EvidenceLineageState;
+}
+
+function normalizeCampaignCandidate(
+  input: AssessmentCampaignCandidateInput,
+  origin: AssessmentCampaignOrigin,
+): NormalizedCampaignCandidate {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError(`${LOG_TAG} campaign candidate must be an object`);
+  }
+  const canonicalHostname = requireHostname(input.canonicalHostname, 'canonicalHostname');
+  const registrableDomain = requireHostname(input.registrableDomain, 'registrableDomain');
+  const sourceIds = requireAssessmentStringArray(input.sourceIds, 'sourceIds', 16, 128);
+  if (sourceIds.includes(OPERATOR_INPUT_ORIGIN) && !isOperatorInputOriginSourceIds(sourceIds)) {
+    throw new Error(
+      `${LOG_TAG} ${OPERATOR_INPUT_ORIGIN} must be the only source identity; it cannot be combined with external sources`,
+    );
+  }
+  const lineageState = requireEvidenceLineageState(input.lineageState);
+  if (origin === 'OPERATOR_INPUT') {
+    if (!isOperatorInputOriginSourceIds(sourceIds)) {
+      throw new Error(`${LOG_TAG} operator-input campaigns require the explicit operator origin marker`);
+    }
+    if (lineageState !== 'UNKNOWN') {
+      throw new Error(`${LOG_TAG} operator-input candidates require lineageState UNKNOWN`);
+    }
+    if (!Array.isArray(input.sourceSnapshotIds) || input.sourceSnapshotIds.length !== 0) {
+      throw new Error(`${LOG_TAG} operator-input candidates must not carry sourceSnapshotIds`);
+    }
+    if (!Array.isArray(input.sourceRefs) || input.sourceRefs.length !== 0) {
+      throw new Error(`${LOG_TAG} operator-input candidates must not carry sourceRefs`);
+    }
+    return {
+      canonicalHostname,
+      registrableDomain,
+      sourceIds,
+      sourceSnapshotIds: [],
+      sourceRefs: [],
+      lineageState,
+    };
+  }
+
+  if (isOperatorInputOriginSourceIds(sourceIds)) {
+    throw new Error(`${LOG_TAG} source-snapshot campaigns cannot contain operator-input candidates`);
+  }
+  const sourceSnapshotIds = requireAssessmentStringArray(input.sourceSnapshotIds, 'sourceSnapshotIds', 16, 128);
+  const sourceRefs = parseSourceAssessmentRefs(JSON.stringify(input.sourceRefs));
+  const refSourceIds = new Set(sourceRefs.map((ref) => ref.sourceId));
+  const refSnapshotIds = new Set(sourceRefs.map((ref) => ref.snapshotId));
+  for (const sourceId of sourceIds) {
+    if (!refSourceIds.has(sourceId)) {
+      throw new Error(`${LOG_TAG} every campaign source identity requires a source reference`);
+    }
+  }
+  for (const ref of sourceRefs) {
+    if (!sourceIds.includes(ref.sourceId) || !sourceSnapshotIds.includes(ref.snapshotId)) {
+      throw new Error(`${LOG_TAG} campaign source reference is not covered by its source/snapshot identities`);
+    }
+  }
+  for (const snapshotId of sourceSnapshotIds) {
+    if (!refSnapshotIds.has(snapshotId)) {
+      throw new Error(`${LOG_TAG} every campaign snapshot identity requires a source reference`);
+    }
+  }
+  return {
+    canonicalHostname,
+    registrableDomain,
+    sourceIds,
+    sourceSnapshotIds,
+    sourceRefs,
+    lineageState,
+  };
+}
+
+/** Fixed field order so provenance equality never depends on object key order. */
+function canonicalSourceRefsJson(refs: readonly SourceAssessmentRef[]): string {
+  return JSON.stringify(
+    refs.map((ref) => ({
+      sourceId: ref.sourceId,
+      sourceName: ref.sourceName,
+      role: ref.role,
+      qualification: ref.qualification,
+      snapshotId: ref.snapshotId,
+      snapshotRetrievedAt: ref.snapshotRetrievedAt,
+      artifactSha256: ref.artifactSha256,
+      sourceFirstSeen: ref.sourceFirstSeen,
+      sourceLastSeen: ref.sourceLastSeen,
+      lineageState: ref.lineageState,
+    })),
+  );
+}
+
+function assertCampaignAssessmentProvenance(
+  item: AssessmentCampaignItemRecord,
+  assessment: DomainAssessmentRecord,
+): void {
+  if (JSON.stringify(item.sourceIds) !== JSON.stringify(assessment.sourceIds)) {
+    throw new Error(`${LOG_TAG} campaign assessment source identities differ from the frozen checkpoint`);
+  }
+  if (JSON.stringify(item.sourceSnapshotIds) !== JSON.stringify(assessment.sourceSnapshotIds)) {
+    throw new Error(`${LOG_TAG} campaign assessment snapshots differ from the frozen checkpoint`);
+  }
+  if (canonicalSourceRefsJson(item.sourceRefs) !== canonicalSourceRefsJson(assessment.sourceRefs)) {
+    throw new Error(`${LOG_TAG} campaign assessment source references differ from the frozen checkpoint`);
+  }
+  if (item.lineageState !== assessment.lineageState) {
+    throw new Error(`${LOG_TAG} campaign assessment lineage differs from the frozen checkpoint`);
+  }
+}
+
+function mapCampaignRow(row: AssessmentCampaignRow): AssessmentCampaignRecord {
+  return {
+    campaignId: row.campaign_id,
+    origin: requireCampaignOrigin(row.origin),
+    status: requireCampaignStatus(row.status),
+    sourceIds: parseJsonStringArray(row.source_ids),
+    sourceSnapshotIds: parseJsonStringArray(row.source_snapshot_ids),
+    inputFileSha256: requireNullableSha256(row.input_file_sha256, 'input_file_sha256'),
+    selectionLimit: row.selection_limit === null ? null : Number(row.selection_limit),
+    availableCount: Number(row.available_count),
+    selectedCount: Number(row.selected_count),
+    truncatedCount: Number(row.truncated_count),
+    forceReassess: row.force_reassess === 1,
+    retryGeneration: Number(row.retry_generation),
+    createdAt: Number(row.created_at),
+    startedAt: row.started_at === null ? null : Number(row.started_at),
+    pausedAt: row.paused_at === null ? null : Number(row.paused_at),
+    completedAt: row.completed_at === null ? null : Number(row.completed_at),
+    updatedAt: Number(row.updated_at),
+    lastFailureCode: row.last_failure_code,
+  };
+}
+
+function mapCampaignItemRow(row: AssessmentCampaignItemRow): AssessmentCampaignItemRecord {
+  const sourceIds = parseJsonStringArray(row.source_ids);
+  const operatorOrigin = isOperatorInputOriginSourceIds(sourceIds);
+  return {
+    campaignId: row.campaign_id,
+    canonicalHostname: row.canonical_hostname,
+    position: Number(row.position),
+    registrableDomain: row.registrable_domain,
+    origin: requireCampaignOrigin(row.origin),
+    sourceIds,
+    sourceSnapshotIds: parseJsonStringArray(row.source_snapshot_ids),
+    sourceRefs: parseSourceAssessmentRefs(row.source_refs, operatorOrigin),
+    lineageState: requireEvidenceLineageState(row.lineage_state),
+    status: requireCampaignItemStatus(row.status),
+    attempts: Number(row.attempts),
+    correlationId: row.correlation_id,
+    assessmentId: row.assessment_id,
+    failureCode: row.failure_code,
+    claimedAt: row.claimed_at === null ? null : Number(row.claimed_at),
+    leaseExpiresAt: row.lease_expires_at === null ? null : Number(row.lease_expires_at),
+    claimToken: row.claim_token,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+    completedAt: row.completed_at === null ? null : Number(row.completed_at),
   };
 }
 
@@ -1928,6 +2395,8 @@ export class LocalStore {
   private retentionTimer: NodeJS.Timeout | null = null;
   private retentionSweepRunning = false;
   private closed = false;
+  /** Phase 6I: dry-run/status connections never write or run maintenance. */
+  private readonly readOnly: boolean;
 
   /**
    * RAM mirror of the four persistent sets — the blueprint hot path: lookups
@@ -2052,6 +2521,31 @@ export class LocalStore {
   private stmtCountSuccessfulDomainAssessments!: Database.Statement;
   private stmtListAssessedHostnames!: Database.Statement;
 
+  /* Phase 6I: resumable assessment campaigns (§8.25). */
+  private stmtInsertAssessmentCampaign!: Database.Statement;
+  private stmtSelectAssessmentCampaign!: Database.Statement;
+  private stmtUpdateAssessmentCampaignRunning!: Database.Statement;
+  private stmtUpdateAssessmentCampaignPaused!: Database.Statement;
+  private stmtUpdateAssessmentCampaignCompleted!: Database.Statement;
+  private stmtUpdateAssessmentCampaignFailed!: Database.Statement;
+  private stmtTouchAssessmentCampaign!: Database.Statement;
+  private stmtNoteAssessmentCampaignFailure!: Database.Statement;
+  private stmtIncrementCampaignRetryGeneration!: Database.Statement;
+  private stmtInsertAssessmentCampaignItem!: Database.Statement;
+  private stmtSelectAssessmentCampaignItem!: Database.Statement;
+  private stmtListAssessmentCampaignItems!: Database.Statement;
+  private stmtSelectNextAssessmentCampaignItem!: Database.Statement;
+  private stmtClaimAssessmentCampaignItem!: Database.Statement;
+  private stmtCompleteAssessmentCampaignItem!: Database.Statement;
+  private stmtSkipAssessmentCampaignItem!: Database.Statement;
+  private stmtFailAssessmentCampaignItem!: Database.Statement;
+  private stmtExhaustAssessmentCampaignItem!: Database.Statement;
+  private stmtRecoverExpiredCampaignClaims!: Database.Statement;
+  private stmtResetFailedCampaignItems!: Database.Statement;
+  private stmtCampaignItemStatusCounts!: Database.Statement;
+  private stmtCampaignActiveLeases!: Database.Statement;
+  private stmtCampaignExpiredLeases!: Database.Statement;
+
   constructor(options: LocalStoreOptions = {}) {
     const opts = {
       retentionDays: DEFAULT_RETENTION_DAYS,
@@ -2067,6 +2561,7 @@ export class LocalStore {
       throw new TypeError(`${LOG_TAG} retentionIntervalMs must be a positive integer (milliseconds)`);
     }
     this.intelligenceTtl = mergeIntelligenceTtl(opts.intelligenceTtl);
+    this.readOnly = opts.readonly === true;
 
     this.databasePath = resolve(opts.databasePath ?? DEFAULT_DATABASE_PATH);
     this.schemaPath = resolve(opts.schemaPath ?? DEFAULT_SCHEMA_PATH);
@@ -2076,17 +2571,26 @@ export class LocalStore {
 
     let db: Database.Database | undefined;
     try {
-      prepareDatabaseParent(this.databasePath);
-      db = new Database(this.databasePath);
-      const journalMode = db.pragma('journal_mode = WAL', { simple: true });
-      if (journalMode !== 'wal') {
-        console.warn(`${LOG_TAG} WAL journal mode unavailable (got "${String(journalMode)}"); continuing`);
+      if (this.readOnly) {
+        if (!existsSync(this.databasePath)) {
+          throw new Error(`read-only database does not exist: "${this.databasePath}"`);
+        }
+        db = new Database(this.databasePath, { readonly: true, fileMustExist: true });
+        db.pragma('foreign_keys = ON');
+        db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+      } else {
+        prepareDatabaseParent(this.databasePath);
+        db = new Database(this.databasePath);
+        const journalMode = db.pragma('journal_mode = WAL', { simple: true });
+        if (journalMode !== 'wal') {
+          console.warn(`${LOG_TAG} WAL journal mode unavailable (got "${String(journalMode)}"); continuing`);
+        }
+        db.pragma('synchronous = NORMAL');
+        db.pragma('foreign_keys = ON');
+        db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+        db.exec(readFileSync(this.schemaPath, 'utf8'));
+        migrateTemporaryRestrictionsSchema(db);
       }
-      db.pragma('synchronous = NORMAL');
-      db.pragma('foreign_keys = ON');
-      db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
-      db.exec(readFileSync(this.schemaPath, 'utf8'));
-      migrateTemporaryRestrictionsSchema(db);
     } catch (cause) {
       try { db?.close(); } catch { /* best effort during failure handling */ }
       throw new Error(
@@ -2100,18 +2604,20 @@ export class LocalStore {
       this.prepareStatements();
       this.reloadCachesFromDb();
 
-      // Blueprint §5 item 11: seed blocked_domains when the table is empty.
-      // A missing/empty/comments-only seed file is a clean no-op (OD-03).
-      if (opts.autoSeedIfEmpty && this.countRows(this.stmtCountBlockedDomains) === 0) {
-        this.seedDomains();
-      }
+      if (!this.readOnly) {
+        // Blueprint §5 item 11: seed blocked_domains when the table is empty.
+        // A missing/empty/comments-only seed file is a clean no-op (OD-03).
+        if (opts.autoSeedIfEmpty && this.countRows(this.stmtCountBlockedDomains) === 0) {
+          this.seedDomains();
+        }
 
-      // Blueprint §14 item 5: run an initial retention sweep at open.
-      this.purgeExpiredLogs(this.retentionDays);
-      // Phase 5F-C: bounded initial sweep of expired velocity observations
-      // (same rationale; correctness never depends on either sweep).
-      this.purgeExpiredVelocityObservations();
-      this.startRetentionTimer();
+        // Blueprint §14 item 5: run an initial retention sweep at open.
+        this.purgeExpiredLogs(this.retentionDays);
+        // Phase 5F-C: bounded initial sweep of expired velocity observations
+        // (same rationale; correctness never depends on either sweep).
+        this.purgeExpiredVelocityObservations();
+        this.startRetentionTimer();
+      }
     } catch (cause) {
       try { this.db.close(); } catch { /* best effort during failure handling */ }
       throw new Error(`${LOG_TAG} failed to initialize LocalStore state for "${this.databasePath}"`, { cause });
@@ -2125,6 +2631,11 @@ export class LocalStore {
   /** true once close() has run; every other operation then throws. */
   public isClosed(): boolean {
     return this.closed;
+  }
+
+  /** true when this connection was opened for dry-run/status reads only. */
+  public isReadOnly(): boolean {
+    return this.readOnly;
   }
 
   /**
@@ -2145,6 +2656,11 @@ export class LocalStore {
 
   private assertOpen(): void {
     if (this.closed) throw new Error(`${LOG_TAG} LocalStore is closed`);
+  }
+
+  private assertWritable(): void {
+    this.assertOpen();
+    if (this.readOnly) throw new Error(`${LOG_TAG} LocalStore is read-only`);
   }
 
   /* ---------------------------------------------------------------- */
@@ -4090,6 +4606,16 @@ export class LocalStore {
    * verification outcomes.
    */
   public recordDomainAssessment(input: DomainAssessmentRecord): void {
+    this.assertWritable();
+    this.insertDomainAssessmentRecord(input);
+  }
+
+  /**
+   * Validation + append for ONE assessment. Shared by the public append-only
+   * method and the Phase 6I atomic campaign completion transaction; callers
+   * own transaction boundaries. Never updates an existing row.
+   */
+  private insertDomainAssessmentRecord(input: DomainAssessmentRecord): void {
     this.assertOpen();
     if (input === null || typeof input !== 'object' || Array.isArray(input)) {
       throw new TypeError(`${LOG_TAG} assessment must be an object`);
@@ -4360,6 +4886,549 @@ export class LocalStore {
       stale,
       failed,
     };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Phase 6I: resumable assessment campaigns (§8.25)                    */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Creates a campaign and FREEZES every candidate checkpoint in ONE
+   * transaction. The campaign commits before any assessment starts; later
+   * source syncs or operator-file edits cannot change it. Candidate
+   * provenance is copied verbatim (operator input keeps its explicit origin
+   * marker and empty snapshot/ref arrays).
+   */
+  public createAssessmentCampaign(input: CreateAssessmentCampaignInput): AssessmentCampaignRecord {
+    this.assertWritable();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} campaign input must be an object`);
+    }
+    const campaignId = requireNonEmptyString(input.campaignId, 'campaignId', 128);
+    const origin = requireCampaignOrigin(input.origin);
+    const now = resolveNow(input.nowMs, 'nowMs');
+    if (!Array.isArray(input.candidates) || input.candidates.length === 0) {
+      throw new Error(`${LOG_TAG} a campaign requires at least one frozen candidate`);
+    }
+    if (input.candidates.length > MAX_CAMPAIGN_ITEMS) {
+      throw new Error(`${LOG_TAG} a campaign must not contain more than ${MAX_CAMPAIGN_ITEMS} candidates`);
+    }
+    const availableCount = requireNonNegativeInteger(input.availableCount, 'availableCount');
+    const selectionLimit = input.selectionLimit === null
+      ? null
+      : requirePositiveInteger(input.selectionLimit, 'selectionLimit');
+    const forceReassess = requireStrictBoolean(input.forceReassess, 'forceReassess');
+    const inputFileSha256 = requireNullableSha256(input.inputFileSha256 ?? null, 'inputFileSha256');
+    if (origin === 'OPERATOR_INPUT' && inputFileSha256 === null) {
+      throw new Error(`${LOG_TAG} operator-input campaigns require the input file SHA-256`);
+    }
+    if (origin === 'SOURCE_SNAPSHOT' && inputFileSha256 !== null) {
+      throw new Error(`${LOG_TAG} source-snapshot campaigns must not carry an input file hash`);
+    }
+
+    const normalized = input.candidates
+      .map((candidate) => normalizeCampaignCandidate(candidate, origin))
+      .sort((a, b) => (a.canonicalHostname < b.canonicalHostname ? -1 : a.canonicalHostname > b.canonicalHostname ? 1 : 0));
+
+    const seen = new Set<string>();
+    for (const candidate of normalized) {
+      if (seen.has(candidate.canonicalHostname)) {
+        throw new Error(`${LOG_TAG} campaign candidates must be unique by exact hostname`);
+      }
+      seen.add(candidate.canonicalHostname);
+    }
+    const selectedCount = normalized.length;
+    if (availableCount < selectedCount) {
+      throw new Error(`${LOG_TAG} availableCount must not be smaller than the frozen selection`);
+    }
+    const truncatedCount = availableCount - selectedCount;
+    if (truncatedCount > 0 && selectionLimit === null) {
+      throw new Error(`${LOG_TAG} an unbounded --all campaign cannot report truncation`);
+    }
+    if (truncatedCount > 0 && selectionLimit !== null && selectedCount !== Math.min(availableCount, selectionLimit)) {
+      throw new Error(`${LOG_TAG} frozen selection size is inconsistent with the requested selection limit`);
+    }
+
+    const sourceIds: string[] = [];
+    const sourceSnapshotIds: string[] = [];
+    for (const candidate of normalized) {
+      for (const sourceId of candidate.sourceIds) {
+        if (!sourceIds.includes(sourceId)) sourceIds.push(sourceId);
+      }
+      for (const snapshotId of candidate.sourceSnapshotIds) {
+        if (!sourceSnapshotIds.includes(snapshotId)) sourceSnapshotIds.push(snapshotId);
+      }
+    }
+    if (origin === 'SOURCE_SNAPSHOT' && sourceSnapshotIds.length === 0) {
+      throw new Error(`${LOG_TAG} source-snapshot campaigns require frozen snapshot identities`);
+    }
+
+    const create = this.db.transaction(() => {
+      this.stmtInsertAssessmentCampaign.run(
+        campaignId,
+        origin,
+        'READY',
+        JSON.stringify(sourceIds),
+        JSON.stringify(sourceSnapshotIds),
+        inputFileSha256,
+        selectionLimit,
+        availableCount,
+        selectedCount,
+        truncatedCount,
+        forceReassess ? 1 : 0,
+        0,
+        now,
+        null,
+        null,
+        null,
+        now,
+        null,
+      );
+      normalized.forEach((candidate, position) => {
+        this.stmtInsertAssessmentCampaignItem.run(
+          campaignId,
+          candidate.canonicalHostname,
+          position,
+          candidate.registrableDomain,
+          origin,
+          JSON.stringify(candidate.sourceIds),
+          JSON.stringify(candidate.sourceSnapshotIds),
+          JSON.stringify(candidate.sourceRefs),
+          candidate.lineageState,
+          'PENDING',
+          0,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          now,
+          now,
+          null,
+        );
+      });
+    });
+    create();
+    return this.getAssessmentCampaign(campaignId)!;
+  }
+
+  /** Campaign metadata by ID; null when unknown. */
+  public getAssessmentCampaign(campaignId: string): AssessmentCampaignRecord | null {
+    this.assertOpen();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const row = this.stmtSelectAssessmentCampaign.get(id) as AssessmentCampaignRow | undefined;
+    return row ? mapCampaignRow(row) : null;
+  }
+
+  /** One frozen checkpoint by exact hostname. */
+  public getAssessmentCampaignItem(
+    campaignId: string,
+    canonicalHostname: string,
+  ): AssessmentCampaignItemRecord | null {
+    this.assertOpen();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const hostname = requireHostname(canonicalHostname, 'canonicalHostname');
+    const row = this.stmtSelectAssessmentCampaignItem.get(id, hostname) as AssessmentCampaignItemRow | undefined;
+    return row ? mapCampaignItemRow(row) : null;
+  }
+
+  /** Bounded item listing in frozen execution order. */
+  public listAssessmentCampaignItems(
+    campaignId: string,
+    limit = 1000,
+  ): AssessmentCampaignItemRecord[] {
+    this.assertOpen();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new TypeError(`${LOG_TAG} limit must be a positive integer`);
+    }
+    const rows = this.stmtListAssessmentCampaignItems.all(id, limit) as AssessmentCampaignItemRow[];
+    return rows.map(mapCampaignItemRow);
+  }
+
+  /** Persistent progress projection for one campaign. */
+  public getAssessmentCampaignProgress(campaignId: string, options: { nowMs?: number } = {}): AssessmentCampaignProgress {
+    this.assertOpen();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const now = resolveNow(options.nowMs, 'nowMs');
+    const campaign = this.getAssessmentCampaign(id);
+    if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+    const counts = this.stmtCampaignItemStatusCounts.all(id) as Array<{ status: string; n: number }>;
+    const byStatus = new Map(counts.map((row) => [row.status, Number(row.n)]));
+    const inProgress = byStatus.get('IN_PROGRESS') ?? 0;
+    const activeLeases = this.countRowsWithArg(this.stmtCampaignActiveLeases, id, now);
+    const expiredLeases = this.countRowsWithArg(this.stmtCampaignExpiredLeases, id, now);
+    const start = campaign.startedAt ?? campaign.createdAt;
+    const end = campaign.completedAt ?? now;
+    return {
+      campaignId: campaign.campaignId,
+      origin: campaign.origin,
+      status: campaign.status,
+      sourceIds: [...campaign.sourceIds],
+      sourceSnapshotIds: [...campaign.sourceSnapshotIds],
+      totalItems: campaign.selectedCount,
+      pending: byStatus.get('PENDING') ?? 0,
+      inProgress,
+      completed: byStatus.get('COMPLETED') ?? 0,
+      failed: byStatus.get('FAILED') ?? 0,
+      skippedFresh: byStatus.get('SKIPPED_FRESH') ?? 0,
+      activeLeases,
+      expiredLeases,
+      retryGeneration: campaign.retryGeneration,
+      forceReassess: campaign.forceReassess,
+      elapsedMs: Math.max(0, end - start),
+      latestFailureCode: campaign.lastFailureCode,
+      createdAt: campaign.createdAt,
+      startedAt: campaign.startedAt,
+      pausedAt: campaign.pausedAt,
+      completedAt: campaign.completedAt,
+      updatedAt: campaign.updatedAt,
+    };
+  }
+
+  /** READY/PAUSED (or stale RUNNING) -> RUNNING; terminal campaigns cannot resume. */
+  public markAssessmentCampaignRunning(campaignId: string, nowMs?: number): AssessmentCampaignRecord {
+    this.assertWritable();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const now = resolveNow(nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      if (campaign.status === 'COMPLETED' || campaign.status === 'COMPLETED_WITH_ERRORS' || campaign.status === 'FAILED') {
+        throw new Error(`${LOG_TAG} terminal campaign "${id}" cannot be resumed`);
+      }
+      if (campaign.status !== 'RUNNING' || campaign.pausedAt !== null) {
+        this.stmtUpdateAssessmentCampaignRunning.run(now, now, id);
+      }
+      return this.getAssessmentCampaign(id)!;
+    })();
+  }
+
+  /** Stops scheduling new work without discarding completed checkpoints. */
+  public markAssessmentCampaignPaused(campaignId: string, nowMs?: number): AssessmentCampaignRecord {
+    this.assertWritable();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const now = resolveNow(nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      if (campaign.status === 'COMPLETED' || campaign.status === 'COMPLETED_WITH_ERRORS' || campaign.status === 'FAILED') {
+        return campaign;
+      }
+      if (campaign.status !== 'PAUSED') {
+        this.stmtUpdateAssessmentCampaignPaused.run(now, now, id);
+      }
+      return this.getAssessmentCampaign(id)!;
+    })();
+  }
+
+  /** Finalizes a campaign from its persistent item counts (idempotent). */
+  public finalizeAssessmentCampaign(campaignId: string, nowMs?: number): AssessmentCampaignRecord {
+    this.assertWritable();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const now = resolveNow(nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      if (campaign.status === 'COMPLETED' || campaign.status === 'COMPLETED_WITH_ERRORS') return campaign;
+      if (campaign.status === 'FAILED') throw new Error(`${LOG_TAG} failed campaign "${id}" cannot be finalized as completed`);
+      const counts = this.stmtCampaignItemStatusCounts.all(id) as Array<{ status: string; n: number }>;
+      const byStatus = new Map(counts.map((row) => [row.status, Number(row.n)]));
+      const unfinished = (byStatus.get('PENDING') ?? 0) + (byStatus.get('IN_PROGRESS') ?? 0);
+      if (unfinished > 0) {
+        throw new Error(`${LOG_TAG} campaign "${id}" still has ${unfinished} unfinished item(s)`);
+      }
+      const failed = byStatus.get('FAILED') ?? 0;
+      this.stmtUpdateAssessmentCampaignCompleted.run(
+        failed > 0 ? 'COMPLETED_WITH_ERRORS' : 'COMPLETED',
+        now,
+        now,
+        id,
+      );
+      return this.getAssessmentCampaign(id)!;
+    })();
+  }
+
+  /** Terminal fatal campaign failure (e.g. orchestration setup failed). */
+  public markAssessmentCampaignFailed(
+    campaignId: string,
+    failureCode: string,
+    nowMs?: number,
+  ): AssessmentCampaignRecord {
+    this.assertWritable();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const code = requireCampaignFailureCode(failureCode, 'failureCode');
+    const now = resolveNow(nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      if (campaign.status === 'FAILED') return campaign;
+      if (campaign.status === 'COMPLETED' || campaign.status === 'COMPLETED_WITH_ERRORS') {
+        throw new Error(`${LOG_TAG} completed campaign "${id}" cannot be marked failed`);
+      }
+      this.stmtUpdateAssessmentCampaignFailed.run(code, now, now, id);
+      return this.getAssessmentCampaign(id)!;
+    })();
+  }
+
+  /**
+   * Explicit bounded `--retry-failed`: FAILED checkpoints only become PENDING
+   * again (COMPLETED and SKIPPED_FRESH are never redone). The retry generation
+   * cap prevents unlimited operator retries; there is no automatic retry.
+   */
+  public prepareAssessmentCampaignRetry(
+    input: PrepareAssessmentCampaignRetryInput,
+  ): AssessmentCampaignRetryResult {
+    this.assertWritable();
+    const id = requireNonEmptyString(input.campaignId, 'campaignId', 128);
+    const maxGenerations = input.maxRetryGenerations ?? MAX_CAMPAIGN_RETRY_GENERATIONS;
+    if (!Number.isInteger(maxGenerations) || maxGenerations <= 0) {
+      throw new TypeError(`${LOG_TAG} maxRetryGenerations must be a positive integer`);
+    }
+    const now = resolveNow(input.nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      if (campaign.status === 'RUNNING') {
+        throw new Error(`${LOG_TAG} campaign "${id}" is running; pause or finish it before retrying failures`);
+      }
+      if (campaign.retryGeneration >= maxGenerations) {
+        throw new Error(`${LOG_TAG} campaign "${id}" reached the retry generation limit (${maxGenerations})`);
+      }
+      const reset = this.stmtResetFailedCampaignItems.run(now, id);
+      if (reset.changes === 0) {
+        throw new Error(`${LOG_TAG} campaign "${id}" has no failed items to retry`);
+      }
+      this.stmtIncrementCampaignRetryGeneration.run(now, id);
+      return { campaign: this.getAssessmentCampaign(id)!, resetItems: reset.changes };
+    })();
+  }
+
+  /**
+   * Reclaims expired IN_PROGRESS checkpoints as PENDING before a resumed run.
+   * The prior attempt already incremented `attempts`; bounded claiming prevents
+   * an endless crash/reclaim loop.
+   */
+  public recoverExpiredAssessmentCampaignClaims(campaignId: string, nowMs?: number): number {
+    this.assertWritable();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    const now = resolveNow(nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      const changes = this.stmtRecoverExpiredCampaignClaims.run(now, id, now).changes;
+      if (changes > 0) this.stmtTouchAssessmentCampaign.run(now, id);
+      return changes;
+    })();
+  }
+
+  /**
+   * Atomically claims the next eligible checkpoint with an expiring lease.
+   * Only RUNNING campaigns schedule work. PENDING and expired IN_PROGRESS rows
+   * are eligible; items that exhausted the bounded attempt budget are marked
+   * FAILED with ATTEMPTS_EXHAUSTED instead of looping forever.
+   */
+  public claimNextAssessmentCampaignItem(
+    campaignId: string,
+    options: ClaimAssessmentCampaignItemOptions,
+  ): ClaimedAssessmentCampaignItem | null {
+    this.assertWritable();
+    const id = requireNonEmptyString(campaignId, 'campaignId', 128);
+    if (options === null || typeof options !== 'object') {
+      throw new TypeError(`${LOG_TAG} claim options must be an object`);
+    }
+    const leaseMs = requirePositiveInteger(options.leaseMs, 'leaseMs');
+    const now = resolveNow(options.nowMs, 'nowMs');
+    const maxAttempts = options.maxAttempts ?? DEFAULT_CAMPAIGN_ITEM_MAX_ATTEMPTS;
+    if (!Number.isInteger(maxAttempts) || maxAttempts <= 0 || maxAttempts > 10) {
+      throw new TypeError(`${LOG_TAG} maxAttempts must be an integer between 1 and 10`);
+    }
+    const claimToken = requireNonEmptyString(options.claimToken ?? randomUUID(), 'claimToken', 128);
+    const correlationId = requireNonEmptyString(options.correlationId ?? randomUUID(), 'correlationId', 128);
+    const leaseExpiresAt = now + leaseMs;
+
+    return this.db.transaction(() => {
+      const campaign = this.getAssessmentCampaign(id);
+      if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      if (campaign.status !== 'RUNNING') {
+        throw new Error(`${LOG_TAG} campaign "${id}" is not running (status ${campaign.status})`);
+      }
+      for (let guard = 0; guard < MAX_CAMPAIGN_ITEMS; guard += 1) {
+        const next = this.stmtSelectNextAssessmentCampaignItem.get(id, now) as
+          | { canonical_hostname: string; attempts: number }
+          | undefined;
+        if (next === undefined) return null;
+        if (Number(next.attempts) >= maxAttempts) {
+          this.stmtExhaustAssessmentCampaignItem.run(
+            'ATTEMPTS_EXHAUSTED',
+            now,
+            now,
+            id,
+            next.canonical_hostname,
+          );
+          this.stmtTouchAssessmentCampaign.run(now, id);
+          this.stmtNoteAssessmentCampaignFailure.run('ATTEMPTS_EXHAUSTED', now, id);
+          continue;
+        }
+        const claimed = this.stmtClaimAssessmentCampaignItem.run(
+          correlationId,
+          now,
+          leaseExpiresAt,
+          claimToken,
+          now,
+          id,
+          next.canonical_hostname,
+          now,
+        );
+        if (claimed.changes !== 1) continue;
+        this.stmtTouchAssessmentCampaign.run(now, id);
+        const row = this.stmtSelectAssessmentCampaignItem.get(id, next.canonical_hostname) as AssessmentCampaignItemRow;
+        return { item: mapCampaignItemRow(row), claimToken, correlationId };
+      }
+      return null;
+    })();
+  }
+
+  /**
+   * THE crash-window guard: the append-only assessment row and the item
+   * checkpoint commit in the SAME SQLite transaction. A repeated identical
+   * completion is an idempotent no-op (worker crash after commit, before ack).
+   */
+  public completeAssessmentCampaignItem(
+    input: CompleteAssessmentCampaignItemInput,
+  ): CampaignItemCompletionResult {
+    this.assertWritable();
+    const id = requireNonEmptyString(input.campaignId, 'campaignId', 128);
+    const hostname = requireHostname(input.canonicalHostname, 'canonicalHostname');
+    const claimToken = requireNonEmptyString(input.claimToken, 'claimToken', 128);
+    const now = resolveNow(input.nowMs, 'nowMs');
+    const assessment = input.assessment;
+    if (assessment === null || typeof assessment !== 'object' || Array.isArray(assessment)) {
+      throw new TypeError(`${LOG_TAG} campaign assessment must be an object`);
+    }
+    const assessmentId = requireNonEmptyString(assessment.assessmentId, 'assessmentId', 128);
+
+    return this.db.transaction(() => {
+      const item = this.getAssessmentCampaignItem(id, hostname);
+      if (item === null) throw new Error(`${LOG_TAG} unknown campaign item "${id}/${hostname}"`);
+      const expectedStatus = assessment.success ? 'COMPLETED' : 'FAILED';
+      if (item.status === 'COMPLETED' || item.status === 'FAILED' || item.status === 'SKIPPED_FRESH') {
+        if (item.status === expectedStatus && item.assessmentId === assessmentId) {
+          return { item, assessmentId, idempotent: true };
+        }
+        throw new Error(`${LOG_TAG} campaign item "${id}/${hostname}" is already terminal (${item.status})`);
+      }
+      if (item.status !== 'IN_PROGRESS' || item.claimToken !== claimToken) {
+        throw new Error(`${LOG_TAG} campaign item "${id}/${hostname}" is not held by this claim`);
+      }
+      if (item.correlationId !== null && item.correlationId !== assessmentId) {
+        throw new Error(`${LOG_TAG} campaign assessment correlation ID does not match the claimed attempt`);
+      }
+      if (requireHostname(assessment.canonicalHostname, 'assessment canonicalHostname') !== hostname) {
+        throw new Error(`${LOG_TAG} campaign assessment hostname does not match its checkpoint`);
+      }
+      if (assessment.completedAt === null) {
+        throw new Error(`${LOG_TAG} campaign assessments must be completed before checkpointing`);
+      }
+      assertCampaignAssessmentProvenance(item, assessment);
+
+      this.insertDomainAssessmentRecord(assessment);
+      const failureCode = assessment.success
+        ? null
+        : requireCampaignFailureCode(assessment.failureCode ?? 'ASSESSMENT_FAILED', 'failureCode');
+      const updated = this.stmtCompleteAssessmentCampaignItem.run(
+        expectedStatus,
+        assessmentId,
+        failureCode,
+        assessment.completedAt,
+        now,
+        id,
+        hostname,
+        claimToken,
+      );
+      if (updated.changes !== 1) {
+        throw new Error(`${LOG_TAG} campaign checkpoint update lost its claim`);
+      }
+      this.stmtTouchAssessmentCampaign.run(now, id);
+      if (failureCode !== null) this.stmtNoteAssessmentCampaignFailure.run(failureCode, now, id);
+      return {
+        item: this.getAssessmentCampaignItem(id, hostname)!,
+        assessmentId,
+        idempotent: false,
+      };
+    })();
+  }
+
+  /**
+   * Marks a checkpoint SKIPPED_FRESH using an EXISTING persisted successful
+   * assessment (never fabricated). The caller performs the 24 h policy check;
+   * this method verifies the ID is still the latest successful assessment.
+   */
+  public skipAssessmentCampaignItemFresh(
+    input: SkipAssessmentCampaignItemFreshInput,
+  ): CampaignItemCompletionResult {
+    this.assertWritable();
+    const id = requireNonEmptyString(input.campaignId, 'campaignId', 128);
+    const hostname = requireHostname(input.canonicalHostname, 'canonicalHostname');
+    const claimToken = requireNonEmptyString(input.claimToken, 'claimToken', 128);
+    const freshAssessmentId = requireNonEmptyString(input.freshAssessmentId, 'freshAssessmentId', 128);
+    const now = resolveNow(input.nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const item = this.getAssessmentCampaignItem(id, hostname);
+      if (item === null) throw new Error(`${LOG_TAG} unknown campaign item "${id}/${hostname}"`);
+      if (item.status === 'SKIPPED_FRESH') {
+        if (item.assessmentId === freshAssessmentId) {
+          return { item, assessmentId: freshAssessmentId, idempotent: true };
+        }
+        throw new Error(`${LOG_TAG} campaign item "${id}/${hostname}" was already skipped with another assessment`);
+      }
+      if (item.status !== 'IN_PROGRESS' || item.claimToken !== claimToken) {
+        throw new Error(`${LOG_TAG} campaign item "${id}/${hostname}" is not held by this claim`);
+      }
+      const latest = this.stmtSelectLatestSuccessfulDomainAssessment.get(hostname) as DomainAssessmentRow | undefined;
+      if (latest === undefined || latest.assessment_id !== freshAssessmentId) {
+        throw new Error(`${LOG_TAG} fresh-skip assessment is not the latest successful assessment for this hostname`);
+      }
+      if (latest.completed_at === null || now - Number(latest.completed_at) > DEFAULT_DOMAIN_ASSESSMENT_FRESHNESS_WINDOW_MS) {
+        throw new Error(`${LOG_TAG} fresh-skip assessment is outside the 24 h freshness window`);
+      }
+      const updated = this.stmtSkipAssessmentCampaignItem.run(
+        freshAssessmentId,
+        now,
+        now,
+        id,
+        hostname,
+        claimToken,
+      );
+      if (updated.changes !== 1) {
+        throw new Error(`${LOG_TAG} campaign checkpoint skip lost its claim`);
+      }
+      this.stmtTouchAssessmentCampaign.run(now, id);
+      return { item: this.getAssessmentCampaignItem(id, hostname)!, assessmentId: freshAssessmentId, idempotent: false };
+    })();
+  }
+
+  /** Records an orchestration failure that produced no assessment row. */
+  public failAssessmentCampaignItem(input: FailAssessmentCampaignItemInput): AssessmentCampaignItemRecord {
+    this.assertWritable();
+    const id = requireNonEmptyString(input.campaignId, 'campaignId', 128);
+    const hostname = requireHostname(input.canonicalHostname, 'canonicalHostname');
+    const claimToken = requireNonEmptyString(input.claimToken, 'claimToken', 128);
+    const failureCode = requireCampaignFailureCode(input.failureCode, 'failureCode');
+    const now = resolveNow(input.nowMs, 'nowMs');
+    return this.db.transaction(() => {
+      const item = this.getAssessmentCampaignItem(id, hostname);
+      if (item === null) throw new Error(`${LOG_TAG} unknown campaign item "${id}/${hostname}"`);
+      if (item.status === 'FAILED' && item.failureCode === failureCode) return item;
+      if (item.status !== 'IN_PROGRESS' || item.claimToken !== claimToken) {
+        throw new Error(`${LOG_TAG} campaign item "${id}/${hostname}" is not held by this claim`);
+      }
+      this.stmtFailAssessmentCampaignItem.run(failureCode, now, now, id, hostname, claimToken);
+      this.stmtTouchAssessmentCampaign.run(now, id);
+      this.stmtNoteAssessmentCampaignFailure.run(failureCode, now, id);
+      return this.getAssessmentCampaignItem(id, hostname)!;
+    })();
   }
 
   /**
@@ -4762,10 +5831,149 @@ export class LocalStore {
     this.stmtListAssessedHostnames = this.db.prepare(
       'SELECT DISTINCT canonical_hostname FROM domain_assessments ORDER BY canonical_hostname ASC',
     );
+
+    /* Phase 6I: campaigns and per-candidate checkpoints. Every mutation is a
+     * short statement; the runner never holds a transaction across DNS. */
+    this.stmtInsertAssessmentCampaign = this.db.prepare(`
+      INSERT INTO assessment_campaigns (
+        campaign_id, origin, status, source_ids, source_snapshot_ids,
+        input_file_sha256, selection_limit, available_count, selected_count,
+        truncated_count, force_reassess, retry_generation, created_at,
+        started_at, paused_at, completed_at, updated_at, last_failure_code
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.stmtSelectAssessmentCampaign = this.db.prepare(
+      'SELECT * FROM assessment_campaigns WHERE campaign_id = ?',
+    );
+    this.stmtUpdateAssessmentCampaignRunning = this.db.prepare(`
+      UPDATE assessment_campaigns
+      SET status = 'RUNNING', started_at = COALESCE(started_at, ?), paused_at = NULL,
+          completed_at = NULL, updated_at = ?
+      WHERE campaign_id = ?
+    `);
+    this.stmtUpdateAssessmentCampaignPaused = this.db.prepare(`
+      UPDATE assessment_campaigns
+      SET status = 'PAUSED', paused_at = ?, updated_at = ?
+      WHERE campaign_id = ?
+    `);
+    this.stmtUpdateAssessmentCampaignCompleted = this.db.prepare(`
+      UPDATE assessment_campaigns
+      SET status = ?, completed_at = ?, paused_at = NULL, updated_at = ?
+      WHERE campaign_id = ?
+    `);
+    this.stmtUpdateAssessmentCampaignFailed = this.db.prepare(`
+      UPDATE assessment_campaigns
+      SET status = 'FAILED', last_failure_code = ?, completed_at = ?, paused_at = NULL,
+          updated_at = ?
+      WHERE campaign_id = ?
+    `);
+    this.stmtTouchAssessmentCampaign = this.db.prepare(
+      'UPDATE assessment_campaigns SET updated_at = ? WHERE campaign_id = ?',
+    );
+    this.stmtNoteAssessmentCampaignFailure = this.db.prepare(
+      'UPDATE assessment_campaigns SET last_failure_code = ?, updated_at = ? WHERE campaign_id = ?',
+    );
+    this.stmtIncrementCampaignRetryGeneration = this.db.prepare(`
+      UPDATE assessment_campaigns
+      SET status = 'READY', retry_generation = retry_generation + 1,
+          completed_at = NULL, paused_at = NULL, last_failure_code = NULL, updated_at = ?
+      WHERE campaign_id = ?
+    `);
+    this.stmtInsertAssessmentCampaignItem = this.db.prepare(`
+      INSERT INTO assessment_campaign_items (
+        campaign_id, canonical_hostname, position, registrable_domain, origin,
+        source_ids, source_snapshot_ids, source_refs, lineage_state, status,
+        attempts, correlation_id, assessment_id, failure_code, claimed_at,
+        lease_expires_at, claim_token, created_at, updated_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    this.stmtSelectAssessmentCampaignItem = this.db.prepare(
+      'SELECT * FROM assessment_campaign_items WHERE campaign_id = ? AND canonical_hostname = ?',
+    );
+    this.stmtListAssessmentCampaignItems = this.db.prepare(
+      'SELECT * FROM assessment_campaign_items WHERE campaign_id = ? ORDER BY position ASC LIMIT ?',
+    );
+    this.stmtSelectNextAssessmentCampaignItem = this.db.prepare(`
+      SELECT canonical_hostname, attempts FROM assessment_campaign_items
+      WHERE campaign_id = ? AND (
+        status = 'PENDING'
+        OR (status = 'IN_PROGRESS' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
+      )
+      ORDER BY position ASC LIMIT 1
+    `);
+    this.stmtClaimAssessmentCampaignItem = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = 'IN_PROGRESS', attempts = attempts + 1, correlation_id = ?,
+          assessment_id = NULL, failure_code = NULL, claimed_at = ?, lease_expires_at = ?,
+          claim_token = ?, completed_at = NULL, updated_at = ?
+      WHERE campaign_id = ? AND canonical_hostname = ? AND (
+        status = 'PENDING'
+        OR (status = 'IN_PROGRESS' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?)
+      )
+    `);
+    this.stmtCompleteAssessmentCampaignItem = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = ?, assessment_id = ?, failure_code = ?, claim_token = NULL,
+          claimed_at = NULL, lease_expires_at = NULL, completed_at = ?, updated_at = ?
+      WHERE campaign_id = ? AND canonical_hostname = ? AND claim_token = ?
+        AND status = 'IN_PROGRESS'
+    `);
+    this.stmtSkipAssessmentCampaignItem = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = 'SKIPPED_FRESH', assessment_id = ?, correlation_id = NULL,
+          failure_code = NULL, claim_token = NULL, claimed_at = NULL,
+          lease_expires_at = NULL, completed_at = ?, updated_at = ?
+      WHERE campaign_id = ? AND canonical_hostname = ? AND claim_token = ?
+        AND status = 'IN_PROGRESS'
+    `);
+    this.stmtFailAssessmentCampaignItem = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = 'FAILED', failure_code = ?, assessment_id = NULL, claim_token = NULL,
+          claimed_at = NULL, lease_expires_at = NULL, completed_at = ?, updated_at = ?
+      WHERE campaign_id = ? AND canonical_hostname = ? AND claim_token = ?
+        AND status = 'IN_PROGRESS'
+    `);
+    this.stmtExhaustAssessmentCampaignItem = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = 'FAILED', failure_code = ?, assessment_id = NULL, correlation_id = NULL,
+          claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL,
+          completed_at = ?, updated_at = ?
+      WHERE campaign_id = ? AND canonical_hostname = ?
+    `);
+    this.stmtRecoverExpiredCampaignClaims = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = 'PENDING', correlation_id = NULL, claim_token = NULL,
+          claimed_at = NULL, lease_expires_at = NULL, updated_at = ?
+      WHERE campaign_id = ? AND status = 'IN_PROGRESS'
+        AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?
+    `);
+    this.stmtResetFailedCampaignItems = this.db.prepare(`
+      UPDATE assessment_campaign_items
+      SET status = 'PENDING', attempts = 0, correlation_id = NULL, assessment_id = NULL,
+          failure_code = NULL, claimed_at = NULL, lease_expires_at = NULL,
+          claim_token = NULL, completed_at = NULL, updated_at = ?
+      WHERE campaign_id = ? AND status = 'FAILED'
+    `);
+    this.stmtCampaignItemStatusCounts = this.db.prepare(
+      'SELECT status, COUNT(*) AS n FROM assessment_campaign_items WHERE campaign_id = ? GROUP BY status',
+    );
+    this.stmtCampaignActiveLeases = this.db.prepare(
+      `SELECT COUNT(*) AS n FROM assessment_campaign_items
+       WHERE campaign_id = ? AND status = 'IN_PROGRESS' AND lease_expires_at > ?`,
+    );
+    this.stmtCampaignExpiredLeases = this.db.prepare(
+      `SELECT COUNT(*) AS n FROM assessment_campaign_items
+       WHERE campaign_id = ? AND status = 'IN_PROGRESS' AND lease_expires_at <= ?`,
+    );
   }
 
   private countRows(stmt: Database.Statement): number {
     const row = stmt.get() as { n: number } | undefined;
+    return row?.n ?? 0;
+  }
+
+  private countRowsWithArg(stmt: Database.Statement, ...args: unknown[]): number {
+    const row = stmt.get(...args) as { n: number } | undefined;
     return row?.n ?? 0;
   }
 }
