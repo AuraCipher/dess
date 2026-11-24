@@ -32,6 +32,7 @@
     "timer:intel:disable": "tsx scripts/intel-timer.ts disable",
     "timer:intel:uninstall": "tsx scripts/intel-timer.ts uninstall",
     "verify:intel": "tsx scripts/verify-intelligence.ts",
+    "verify:intel:batch": "tsx scripts/verify-intel-batch.ts",
     "reconcile:intel": "tsx scripts/reconcile-intelligence.ts",
     "precheck:intel": "tsx scripts/precheck-intel.ts",
     "test": "vitest run"

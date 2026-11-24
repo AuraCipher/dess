@@ -136,6 +136,14 @@ export interface LocalStoreOptions {
    */
   readonly?: boolean;
   /**
+   * Phase 6I: keep the writable connection but skip the open-time retention
+   * and velocity sweeps and the background retention timer. The batch campaign
+   * command sets this so campaign execution can never delete verification logs
+   * or velocity observations as a side effect. Explicit `purgeExpiredLogs()` /
+   * `purgeExpiredVelocityObservations()` calls remain available. Default: true.
+   */
+  maintenance?: boolean;
+  /**
    * Per-field TTL policy for domain intelligence (Phase 5C). Partial: every
    * missing field keeps its DEFAULT_INTELLIGENCE_TTL value. All values must
    * be positive integers (milliseconds).
@@ -2560,6 +2568,9 @@ export class LocalStore {
     if (!Number.isInteger(opts.retentionIntervalMs) || opts.retentionIntervalMs <= 0) {
       throw new TypeError(`${LOG_TAG} retentionIntervalMs must be a positive integer (milliseconds)`);
     }
+    if (opts.maintenance !== undefined && typeof opts.maintenance !== 'boolean') {
+      throw new TypeError(`${LOG_TAG} maintenance must be a boolean`);
+    }
     this.intelligenceTtl = mergeIntelligenceTtl(opts.intelligenceTtl);
     this.readOnly = opts.readonly === true;
 
@@ -2612,11 +2623,15 @@ export class LocalStore {
         }
 
         // Blueprint §14 item 5: run an initial retention sweep at open.
-        this.purgeExpiredLogs(this.retentionDays);
-        // Phase 5F-C: bounded initial sweep of expired velocity observations
-        // (same rationale; correctness never depends on either sweep).
-        this.purgeExpiredVelocityObservations();
-        this.startRetentionTimer();
+        // Phase 6I: campaign execution opts out so it can never purge audit
+        // logs or velocity observations as an unrelated side effect.
+        if (opts.maintenance !== false) {
+          this.purgeExpiredLogs(this.retentionDays);
+          // Phase 5F-C: bounded initial sweep of expired velocity observations
+          // (same rationale; correctness never depends on either sweep).
+          this.purgeExpiredVelocityObservations();
+          this.startRetentionTimer();
+        }
       }
     } catch (cause) {
       try { this.db.close(); } catch { /* best effort during failure handling */ }
