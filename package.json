@@ -35,6 +35,7 @@
     "verify:intel:batch": "tsx scripts/verify-intel-batch.ts",
     "reconcile:intel": "tsx scripts/reconcile-intelligence.ts",
     "precheck:intel": "tsx scripts/precheck-intel.ts",
+    "diagnose:dns": "tsx scripts/diagnose-dns.ts",
     "test": "vitest run"
   },
   "dependencies": {

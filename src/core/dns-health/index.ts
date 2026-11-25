@@ -8,3 +8,6 @@
 
 export * from './types';
 export * from './discovery';
+export * from './metrics';
+export * from './qualification';
+export * from './run';
