@@ -870,6 +870,8 @@ This phase adds an **optional, operator-activated daily refresh** for the two al
 
 **Honest limitations.** No real 10,400-domain campaign was run. The canonical `src/core/data/dess.sqlite` remains absent in this workspace, so a real source campaign requires an explicit operator sync/import of Source C first; the legacy `dist/src/core/data/dess.sqlite` was not migrated or treated as canonical. Leases coordinate workers sharing one SQLite database; there is no multi-host distributed lock. Freshness is a 24 h operational reuse rule, not a classification claim. Campaign IDs are generated, not operator-supplied. `--all` remains bounded by the 1,000,000-item memory cap and by the parser's own record limit for operator files. No source evidence is imported, fabricated or auto-promoted, and operator input is not an independent intelligence source.
 
+**Final integration (2026-11-25).** Phase 6I is closed with five milestone commits plus this integration commit: 6I.1 `fd6e2d6` (schema + atomic checkpoints), 6I.2 `a72a62f` (frozen selection + freshness), 6I.3 `5fd73c5` (runner), 6I.4 `c0e3e27` (CLI), 6I.5 `3613b79` (decisions + source documentation). Final verification on the committed tree: **894/894 tests across 27 files**, `npx tsc --noEmit` clean, `git diff --check` clean, blueprint MD5 `ea6d7108586a5bb0e4d6c7928a10fd3e`, canonical `src/core/data/dess.sqlite` absent, legacy `dist/src/core/data/dess.sqlite` untouched. Git remains local-only on `main` with the pre-existing `origin`/`origin/main` preserved (10 ahead / 0 behind after this commit); nothing was pushed, fetched, amended, rebased or branch-switched. OD-02/OD-03/OD-18 remain OPEN, OD-12/EX-16 are unchanged, and permanent classification remains DISABLED.
+
 ## 9. Open Decisions
 
 

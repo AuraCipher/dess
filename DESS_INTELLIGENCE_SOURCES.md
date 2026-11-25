@@ -1591,3 +1591,18 @@ Freshness reuse is operational only; source evidence is not re-verified by a
 campaign; operator input remains non-independent; and scheduling/classification
 authority is unchanged. OD-02/OD-03/OD-18 remain **OPEN**, and permanent
 automatic classification remains **DISABLED**.
+
+### 16.10 Final integration state
+
+Phase 6I closed with commits 6I.1 `fd6e2d6` (schema and atomic checkpoints),
+6I.2 `a72a62f` (frozen selection and freshness), 6I.3 `5fd73c5` (runner),
+6I.4 `c0e3e27` (CLI), 6I.5 `3613b79` (documentation), and the final integration
+commit. Final verification on the committed tree: **894/894 tests across 27
+files**, `npx tsc --noEmit` clean, `git diff --check` clean, blueprint MD5
+`ea6d7108586a5bb0e4d6c7928a10fd3e`, canonical database absent, legacy
+`dist/src/core/data/dess.sqlite` untouched. Git is local-only on `main` with
+the pre-existing `origin`/`origin/main` preserved; nothing was pushed, fetched,
+amended, rebased or branch-switched. No real campaign was run, no timer was
+installed or activated, and no deployment occurred. OD-02/OD-03/OD-18 remain
+**OPEN**, OD-12/EX-16 are unchanged, and permanent classification remains
+**DISABLED**.
