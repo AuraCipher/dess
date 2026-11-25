@@ -13,9 +13,10 @@
  *     requests of that resolver;
  *   - ONE overall deadline for the complete inspection (default 800 ms,
  *     configurable), covering the initial MX / A / TXT / _dmarc TXT batch
- *     and the dependent primary-MX IPv4 resolution; the dependent query is
- *     issued only while time budget remains, so sequential windows cannot
- *     stack into unexpectedly long latency;
+ *     and the dependent primary-MX IPv4 resolution; the dependent query
+ *     starts as soon as its input (MX, or the domain A for the RFC 5321
+ *     fallback) is known, so a slow TXT/DMARC query cannot starve it, and no
+ *     second deadline window can stack into unexpectedly long latency;
  *   - DNS errors are classified, not flattened: ENODATA (record type
  *     definitively absent), ENOTFOUND (name definitively absent), ESERVFAIL
  *     (temporary failure), ETIMEOUT/ETIMEDOUT/ECANCELLED (timeout), and
@@ -29,10 +30,11 @@
  *     sorted deterministically by ascending priority then exchange, the
  *     lowest-priority-number host is the primary, and its IPv4 addresses
  *     are resolved within the same deadline. RFC 7508 Null MX
- *     (exchange "." ) is reported via an explicit `nullMx` flag: it is
+ *     (exchange ".") is reported via an explicit `nullMx` flag: it is
  *     never treated as a hostname and suppresses the implicit A-record
- *     fallback; mixed Null-MX/real-MX zones are exposed via a diagnostic
- *     without crashing;
+ *     fallback; Node/c-ares may expose the same root exchange as an empty
+ *     string, which is normalized identically. Mixed Null-MX/real-MX zones
+ *     are exposed via a diagnostic without crashing;
  *   - implicit MX fallback (RFC 5321 §5.1): when there are definitively no
  *     MX records and the domain has an A record, the domain itself becomes
  *     the effective mail host and `usedARecordFallback` is set;
@@ -329,7 +331,11 @@ export function normalizeMxRecords(
   for (const record of raw ?? []) {
     const rawExchange = typeof record?.exchange === 'string' ? record.exchange : '';
     const exchange = rawExchange.trim().toLowerCase();
-    if (exchange === NULL_MX_EXCHANGE) {
+    // RFC 7508 Null MX is "0 .". Node/c-ares may expose the root exchange as
+    // an empty string instead of "."; both representations mean the same
+    // thing and must suppress the implicit A-record fallback.
+    const isNullMx = exchange === NULL_MX_EXCHANGE || (exchange === '' && record?.priority === 0);
+    if (isNullMx) {
       hasNullMx = true; // RFC 7508 Null MX — reported as-is, never used as a hostname
       records.push({ exchange: NULL_MX_EXCHANGE, priority: Number.isFinite(record?.priority) ? record.priority : 0 });
       continue;
@@ -438,59 +444,72 @@ export class DnsIntel {
     const resolver = this.resolverFactory(); // dedicated per inspection — never shared
     const deadlineAt = startedAt + this.timeoutMs;
 
-    // Phase 1 — four independent queries, one shared deadline, allSettled-style.
-    const [mxRaw, domainARaw, txtRootRaw, txtDmarcRaw] = await Promise.all([
-      this.invokeWithDeadline<MxRecord[]>(resolver, (cb) => resolver.resolveMx(inspectedDomain, cb), deadlineAt),
-      this.invokeWithDeadline<string[]>(resolver, (cb) => resolver.resolve4(inspectedDomain, cb), deadlineAt),
-      this.invokeWithDeadline<string[][]>(resolver, (cb) => resolver.resolveTxt(inspectedDomain, cb), deadlineAt),
-      this.invokeWithDeadline<string[][]>(resolver, (cb) => resolver.resolveTxt(`_dmarc.${inspectedDomain}`, cb), deadlineAt),
+    // Phase 1 — four independent queries share ONE overall deadline. The
+    // dependent primary-MX A lookup starts as soon as its input is known
+    // (the MX answer, or the domain A answer for the RFC 5321 fallback); it
+    // never waits for unrelated TXT/DMARC queries and never receives a second
+    // deadline window.
+    const mxPromise = this.invokeWithDeadline<MxRecord[]>(
+      resolver,
+      (cb) => resolver.resolveMx(inspectedDomain, cb),
+      deadlineAt,
+    );
+    const domainAPromise = this.invokeWithDeadline<string[]>(
+      resolver,
+      (cb) => resolver.resolve4(inspectedDomain, cb),
+      deadlineAt,
+    );
+    const txtRootPromise = this.invokeWithDeadline<string[][]>(
+      resolver,
+      (cb) => resolver.resolveTxt(inspectedDomain, cb),
+      deadlineAt,
+    );
+    const txtDmarcPromise = this.invokeWithDeadline<string[][]>(
+      resolver,
+      (cb) => resolver.resolveTxt(`_dmarc.${inspectedDomain}`, cb),
+      deadlineAt,
+    );
+    const primaryPromise = this.resolveMxAndPrimary(
+      inspectedDomain,
+      resolver,
+      deadlineAt,
+      mxPromise,
+      domainAPromise,
+    );
+    const [domainARaw, txtRootRaw, txtDmarcRaw, primary] = await Promise.all([
+      domainAPromise,
+      txtRootPromise,
+      txtDmarcPromise,
+      primaryPromise,
     ]);
-    const mx = this.toOutcome<MxRecord[]>('mx', mxRaw);
+    const mx = primary.mx;
     const domainA = this.toOutcome<string[]>('a', domainARaw);
     const txtRoot = this.toOutcome<string[][]>('txt', txtRootRaw);
     const txtDmarc = this.toOutcome<string[][]>('dmarc', txtDmarcRaw);
 
     // ---- MX processing -------------------------------------------------
-    const normalizedMx = normalizeMxRecords(mx.records, errors);
-    const hasMx = definitive(mx.status) ? normalizedMx.records.length > 0 : null;
-    const nullMx = definitive(mx.status) ? normalizedMx.hasNullMx : null;
+    const normalizedMx = primary.normalizedMx;
+    const hasMx = primary.hasMx;
+    const nullMx = primary.nullMx;
+    errors.push(...primary.mxDiagnostics);
     if (nullMx === true && normalizedMx.records.length > 1) {
       errors.push('mx: mixed Null-MX and regular MX records (RFC 7508 violation)');
     }
     const mxHosts = normalizedMx.records.filter((r) => r.exchange !== NULL_MX_EXCHANGE).map((r) => r.exchange);
-    let primaryMxHost: string | null = nullMx === true ? null : (mxHosts[0] ?? null);
+    const primaryMxHost = primary.primaryMxHost;
 
     // ---- A record / implicit MX fallback -------------------------------
     const hasARecord = definitive(domainA.status) ? (domainA.records ?? []).length > 0 : null;
     const aRecordIps = definitive(domainA.status) ? (domainA.records ?? []) : [];
-    const usedARecordFallback = hasMx === false && nullMx !== true && hasARecord === true;
+    const usedARecordFallback = primary.usedARecordFallback;
     if (usedARecordFallback) {
-      primaryMxHost = inspectedDomain; // RFC 5321 §5.1: the domain is the effective mail host
       errors.push('mx: no MX records — using implicit A-record fallback (RFC 5321)');
     }
 
     // ---- Primary mail-host IPv4 resolution (same overall deadline) ------
-    let primaryMxIpStatus: DnsQueryStatus | null = null;
-    let primaryMxIps: string[] = [];
-    if (primaryMxHost !== null) {
-      const budgetMs = deadlineAt - Date.now();
-      if (budgetMs <= 0) {
-        primaryMxIpStatus = 'timeout';
-        errors.push('primary-mx-ip: overall deadline exhausted before the A lookup could run');
-      } else {
-        const raw = await this.invokeWithDeadline(
-          resolver,
-          (cb: DnsResolveCallback<string[]>) => resolver.resolve4(primaryMxHost as string, cb),
-          deadlineAt,
-        );
-        const outcome = this.toOutcome('primary-mx-ip', raw);
-        primaryMxIpStatus = outcome.status;
-        primaryMxIps = definitive(outcome.status) ? (outcome.records as string[] | null) ?? [] : [];
-        if (primaryMxIps.length === 0 && outcome.diagnostic !== null) {
-          errors.push(`primary-mx-ip: ${outcome.diagnostic}`);
-        }
-      }
-    }
+    const primaryMxIpStatus = primary.primaryMxIpStatus;
+    const primaryMxIps = primary.primaryMxIps;
+    if (primary.primaryDiagnostic !== null) errors.push(primary.primaryDiagnostic);
     const primaryMxIp = primaryMxIps[0] ?? null;
 
     // ---- SPF / DMARC (tri-state) ----------------------------------------
@@ -564,6 +583,92 @@ export class DnsIntel {
   /* ---------------------------------------------------------------- */
   /* Internals                                                          */
   /* ---------------------------------------------------------------- */
+
+  /**
+   * Resolves the MX answer and, as soon as its input exists, the primary
+   * mail host's IPv4 addresses — all inside the SAME overall deadline. The
+   * primary lookup is deliberately not delayed until unrelated TXT/DMARC
+   * queries settle: one slow policy query must not consume the dependent
+   * mail-route lookup's budget. The RFC 5321 A-record fallback reuses the
+   * already-issued domain A answer instead of spending a second query.
+   */
+  private async resolveMxAndPrimary(
+    inspectedDomain: string,
+    resolver: DnsResolverLike,
+    deadlineAt: number,
+    mxPromise: Promise<{ err: NodeJS.ErrnoException | null; records: MxRecord[] | null }>,
+    domainAPromise: Promise<{ err: NodeJS.ErrnoException | null; records: string[] | null }>,
+  ): Promise<{
+    mx: QueryOutcome<MxRecord[]>;
+    normalizedMx: { records: MxRecordInfo[]; hasNullMx: boolean };
+    mxDiagnostics: string[];
+    hasMx: boolean | null;
+    nullMx: boolean | null;
+    primaryMxHost: string | null;
+    primaryMxIps: string[];
+    primaryMxIpStatus: DnsQueryStatus | null;
+    primaryDiagnostic: string | null;
+    usedARecordFallback: boolean;
+  }> {
+    const mx = this.toOutcome<MxRecord[]>('mx', await mxPromise);
+    const mxDiagnostics: string[] = [];
+    const normalizedMx = normalizeMxRecords(mx.records, mxDiagnostics);
+    const hasMx = definitive(mx.status) ? normalizedMx.records.length > 0 : null;
+    const nullMx = definitive(mx.status) ? normalizedMx.hasNullMx : null;
+    const mxHosts = normalizedMx.records
+      .filter((record) => record.exchange !== NULL_MX_EXCHANGE)
+      .map((record) => record.exchange);
+
+    let primaryMxHost: string | null = nullMx === true ? null : (mxHosts[0] ?? null);
+    let primaryMxIps: string[] = [];
+    let primaryMxIpStatus: DnsQueryStatus | null = null;
+    let primaryDiagnostic: string | null = null;
+    let usedARecordFallback = false;
+
+    if (primaryMxHost !== null) {
+      const budgetMs = deadlineAt - Date.now();
+      if (budgetMs <= 0) {
+        primaryMxIpStatus = 'timeout';
+        primaryDiagnostic = 'primary-mx-ip: overall deadline exhausted before the A lookup could run';
+      } else {
+        const raw = await this.invokeWithDeadline(
+          resolver,
+          (cb: DnsResolveCallback<string[]>) => resolver.resolve4(primaryMxHost as string, cb),
+          deadlineAt,
+        );
+        const outcome = this.toOutcome('primary-mx-ip', raw);
+        primaryMxIpStatus = outcome.status;
+        primaryMxIps = definitive(outcome.status) ? (outcome.records as string[] | null) ?? [] : [];
+        if (primaryMxIps.length === 0 && outcome.diagnostic !== null) {
+          primaryDiagnostic = `primary-mx-ip: ${outcome.diagnostic}`;
+        }
+      }
+    } else if (hasMx === false && nullMx !== true) {
+      // RFC 5321 §5.1 implicit MX: the domain itself is the effective mail
+      // host. Its A answer is already in flight; reuse it, never re-query.
+      const domainA = this.toOutcome<string[]>('a', await domainAPromise);
+      const fallbackIps = definitive(domainA.status) ? (domainA.records ?? []) : [];
+      if (fallbackIps.length > 0) {
+        usedARecordFallback = true;
+        primaryMxHost = inspectedDomain;
+        primaryMxIps = fallbackIps;
+        primaryMxIpStatus = 'ok';
+      }
+    }
+
+    return {
+      mx,
+      normalizedMx,
+      mxDiagnostics,
+      hasMx,
+      nullMx,
+      primaryMxHost,
+      primaryMxIps,
+      primaryMxIpStatus,
+      primaryDiagnostic,
+      usedARecordFallback,
+    };
+  }
 
   private assertOpen(): void {
     if (this.closed) throw new Error(`${LOG_TAG} DnsIntel engine is closed`);

@@ -246,7 +246,7 @@ describe('A. MX records', () => {
   });
 
   it('6. applies the implicit A-record fallback when MX is definitively absent', async () => {
-    const { engine } = buildEngine({
+    const { engine, resolvers } = buildEngine({
       buildResolver: () =>
         new MockResolver((method, name) => {
           if (method === 'resolveMx') return fail('ENODATA');
@@ -263,6 +263,11 @@ describe('A. MX records', () => {
     expect(result.hasMx).toBe(false);
     expect(result.noMailInfrastructure).toBe(false);
     expect(result.errors.some((e) => e.includes('implicit A-record fallback'))).toBe(true);
+    // The fallback reuses the domain A answer instead of spending a second
+    // query inside the same overall deadline.
+    expect(
+      resolvers[0].calls.filter((call) => call.method === 'resolve4' && call.name === 'example.com'),
+    ).toHaveLength(1);
   });
 
   it('7. recognizes Null MX and never falls back to the A record', async () => {
@@ -281,6 +286,29 @@ describe('A. MX records', () => {
     expect(result.mxHosts).toEqual([]);
     expect(result.usedARecordFallback).toBe(false);
     expect(result.primaryMxIp).toBeNull();
+  });
+
+  it('7b. recognizes the empty root exchange reported by Node as Null MX', async () => {
+    const { engine, resolvers } = buildEngine({
+      buildResolver: () =>
+        new MockResolver((method, name) => {
+          // c-ares/Node exposes the RFC 7508 root exchange as "" on some
+          // platforms; it means the same thing as "." and must not fall back.
+          if (method === 'resolveMx') return ok([{ exchange: '', priority: 0 }]);
+          if (method === 'resolve4' && name === 'example.com') return ok(['203.0.113.99']);
+          return undefined;
+        }),
+    });
+    const result = await engine.inspectDomain('example.com');
+    expect(result.nullMx).toBe(true);
+    expect(result.hasMx).toBe(true);
+    expect(result.mxRecords).toEqual([{ exchange: '.', priority: 0 }]);
+    expect(result.primaryMxHost).toBeNull();
+    expect(result.usedARecordFallback).toBe(false);
+    expect(result.primaryMxIp).toBeNull();
+    expect(result.dnsStatus).toBe('ok');
+    // Only the domain A query ran; no primary-mail-host A lookup was issued.
+    expect(resolvers[0].calls.filter((call) => call.method === 'resolve4')).toHaveLength(1);
   });
 
   it('8. survives malformed mixed Null-MX configurations', async () => {
@@ -548,7 +576,7 @@ describe('C. DNS failure classification', () => {
     expect(resultB.primaryMxHost).toBe('mx.example.org');
   });
 
-  it('27. handles partial responses within the single overall deadline', async () => {
+  it('27. resolves the dependent primary MX while an unrelated TXT query consumes the deadline', async () => {
     const { engine } = buildEngine({
       timeoutMs: 80,
       buildResolver: () =>
@@ -562,12 +590,12 @@ describe('C. DNS failure classification', () => {
     });
     const result = await engine.inspectDomain('example.com');
     expect(result.hasMx).toBe(true);
-    // The hanging TXT query consumes the WHOLE deadline, so the dependent
-    // primary-MX A lookup runs with no budget: it is skipped (never issued)
-    // and reported as a timeout — no second 800 ms window may stack.
-    expect(result.primaryMxIpStatus).toBe('timeout');
-    expect(result.primaryMxIp).toBeNull();
-    expect(result.errors.some((e) => e.includes('overall deadline exhausted'))).toBe(true);
+    // The hanging TXT query still times out at the shared deadline, but the
+    // dependent primary-MX A lookup starts as soon as MX resolves and is not
+    // starved by the unrelated policy query.
+    expect(result.primaryMxIpStatus).toBe('ok');
+    expect(result.primaryMxIp).toBe('192.0.2.1');
+    expect(result.errors.some((e) => e.includes('overall deadline exhausted'))).toBe(false);
     expect(result.hasSpf).toBeNull(); // TXT query failed/timed out → unknown
     expect(result.hasDmarc).toBe(true);
     expect(result.dnsStatus).toBe('degraded');
@@ -848,6 +876,19 @@ describe('Unit: exported helpers', () => {
     expect(records.map((r) => r.exchange)).toEqual(['.', 'finite.example', 'good.mx.example']);
     expect(records.find((r) => r.exchange === 'finite.example')?.priority).toBe(0);
     expect(diagnostics.some((d) => d.includes('non-finite priority'))).toBe(true);
+    expect(diagnostics.some((d) => d.includes('dropping malformed exchange'))).toBe(true);
+  });
+
+  it('normalizes the empty root exchange as Null MX but drops a non-zero-priority empty row', () => {
+    const diagnostics: string[] = [];
+    const nullMx = normalizeMxRecords([{ exchange: '', priority: 0 }], diagnostics);
+    expect(nullMx.hasNullMx).toBe(true);
+    expect(nullMx.records).toEqual([{ exchange: '.', priority: 0 }]);
+    expect(diagnostics).toEqual([]);
+
+    const malformed = normalizeMxRecords([{ exchange: '', priority: 10 }], diagnostics);
+    expect(malformed.hasNullMx).toBe(false);
+    expect(malformed.records).toEqual([]);
     expect(diagnostics.some((d) => d.includes('dropping malformed exchange'))).toBe(true);
   });
 });
