@@ -1606,3 +1606,182 @@ amended, rebased or branch-switched. No real campaign was run, no timer was
 installed or activated, and no deployment occurred. OD-02/OD-03/OD-18 remain
 **OPEN**, OD-12/EX-16 are unchanged, and permanent classification remains
 **DISABLED**.
+
+## 17. Phase 6J — canonical database bootstrap and controlled 25-domain pilot (2026-11-25)
+
+### 17.1 Operational boundary
+
+Phase 6J is an operational integration phase. It used the existing canonical
+database resolver, `LocalStore` migrations, Phase 6B importer, manual
+`sync:intel` CLI and Phase 6I campaign runner. It added no database, importer,
+assessment engine, campaign runner, source, schema, scheduler, SMTP path,
+classification or enforcement. The complete Source C set was **not** assessed.
+No timer was installed or activated, no deployment occurred, and no commit was
+pushed.
+
+### 17.2 Canonical database and legacy continuity
+
+The canonical `src/core/data/dess.sqlite` was absent before Phase 6J. The
+legacy ignored `dist/src/core/data/dess.sqlite` was the only existing database:
+
+| Property | Legacy database |
+|---|---|
+| Size | 4,096 bytes |
+| SHA-256 | `97e8d54f8a7255106f66cf1b213c4a4d7b558d21310b1c2bfedc3d0d526dddda` |
+| Integrity | `ok` |
+| Schema | old 11-table schema; no source/assessment/campaign tables |
+| Rows | zero in every present table |
+
+The legacy file was not deleted, migrated, merged, recreated or treated as
+canonical, and its hash is unchanged after Phase 6J.
+
+The canonical database was initialized through the existing `LocalStore`
+migration path via `npm run sync:intel`. Post-pilot audit:
+
+- Path: `/home/hasan/flux/dess/src/core/data/dess.sqlite`
+- Size: 4,595,712 bytes
+- SHA-256: `3e6a1e86e7f24745ea7e6520cbe5101626a71aef22b1c8b03266c7f70ed2666e`
+- Journal mode: WAL
+- Tables/indexes: 16 / 23
+- `integrity_check`: `ok`; `quick_check`: `ok`; `foreign_key_check`: empty
+- Git-ignored and not committed
+
+The seed file remains comments-only (1,372 bytes, SHA-256
+`6ddd3f1fd859d50338a09c5983f1e5cee858ab704065d6b9493309ef40e54103`,
+zero non-comment records). `autoSeedIfEmpty` is true by default but the
+comments-only file is a documented no-op; `blocked_domains` stayed 0. The
+operator input `data/operator-inputs/domains-emails.txt` (150,948 bytes,
+SHA-256 `0769abfc092a7ebcf943bc2f804a2fb53dd535134c4adf0501ee98f804f157e3`)
+was not loaded or reparsed and remains separate.
+
+### 17.3 Source synchronization and provenance
+
+Each source was synchronized separately, one bounded attempt, no retries, no
+scheduler and no source expansion.
+
+| Source | Snapshot | SHA-256 | Bytes | Entries | State |
+|---|---|---|---|---:|---|
+| `DESS-SRC-002` FakeFilter | `50b2bac1-4701-4eb5-a19e-cc80fce66236` | `82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e` | 639,224 | 4,767 | validated, activated, FRESH |
+| `DESS-SRC-003` Source C | `6a0cd01d-4e22-4b67-b93e-569d427b0935` | `00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575` | 151,733 | 10,455 | validated, activated, FRESH |
+
+Retrieval times were `2026-11-25T09:32:56.795Z` and
+`2026-11-25T09:33:19.795Z` UTC. FakeFilter's raw source timestamp was
+`1795564974` epoch seconds (`2026-11-25T00:02:54Z`); Source C provides none and
+DESS fabricated none. Roles and qualifications were preserved:
+
+- FakeFilter: `PRIMARY_EVIDENCE_FEED`, `QUALIFIED`, `EVIDENCE_SUPPORT_ONLY`,
+  `INELIGIBLE` for enforcement.
+- Source C: `SUPPORTING_ONLY_FEED`, `SUPPORTING_ONLY`,
+  `EVIDENCE_SUPPORT_ONLY`, `INELIGIBLE` for enforcement.
+- Both: `POTENTIAL_CORRELATION` lineage.
+
+Status reported both sources `FRESH`, `lastGoodAvailable=true`,
+`allSourcesAvailable=true`.
+
+### 17.4 Actual Source C candidate count
+
+The current Source C snapshot contains **10,455** current-view exact-host
+evidence rows: 9,456 `root_domain` and 999 `exact_host`, 10,455 distinct
+canonical hostnames, zero duplicate groups, zero withdrawn rows and zero
+inconsistent rows. This is 55 above the historical 10,400-domain list, so the
+operational count is reported from SQLite rather than assumed. Selection uses
+only the activated snapshot and current rows; no parent/child inheritance or
+operator-input reparse was used.
+
+### 17.5 Dry-run
+
+`npm run verify:intel:batch -- --source sourcec --limit 25 --json` selected
+exactly 25 candidates from snapshot
+`6a0cd01d-4e22-4b67-b93e-569d427b0935`, with 10,430 candidates explicitly not
+selected by the bound. All 25 were `neverAssessed`; freshness window
+86,400,000 ms; `forceReassess=false`; provenance was `DESS-SRC-003` plus the
+snapshot ID and `POTENTIAL_CORRELATION` lineage. The dry-run created no
+campaign, assessment, DNS or SMTP work and made no enforcement mutation.
+
+### 17.6 Controlled pilot results
+
+Campaign: `campaign-20261125093450476-7d006c00b9d1`.
+
+| Metric | Result |
+|---|---:|
+| Total items | 25 |
+| Completed | 25 |
+| Failed | 0 |
+| Skipped fresh | 0 |
+| Pending / in-progress | 0 / 0 |
+| Active / expired leases | 0 / 0 |
+| Attempts per item | 1 |
+| Retry generation | 0 |
+| Status | `COMPLETED` |
+| Wall elapsed | 8,625 ms |
+| Campaign-row duration | 8,756 ms |
+
+Assessment durations: min 164 ms, max 804 ms, average 679.8 ms, summed
+component time 16,996 ms under concurrency 2. Every item references a distinct
+persisted assessment, every `correlation_id` equals its `assessment_id`, every
+item joins its assessment, every selected hostname exists once in Source C
+current evidence, and all provenance triples match exactly. No duplicate
+assessment or duplicate hostname was created.
+
+### 17.7 Descriptive infrastructure observations
+
+These are observations, not disposability classifications:
+
+| Observation | Count |
+|---|---:|
+| Assessments succeeded | 25 |
+| DNS `ok` | 8 |
+| DNS `degraded` | 7 |
+| DNS `unavailable` | 10 |
+| MX present / absent / indeterminate | 12 / 3 / 10 |
+| Null MX present / absent / indeterminate | 0 / 15 / 10 |
+| A-record fallback | 0 |
+| SPF present / absent / indeterminate | 3 / 10 / 12 |
+| DMARC present / absent / indeterminate | 1 / 11 / 13 |
+| `MAIL_INFRASTRUCTURE_PRESENT` | 12 |
+| `PARTIALLY_OBSERVED` | 7 |
+| `DNS_UNAVAILABLE` | 10 |
+| `NO_CURRENT_MAIL_INFRASTRUCTURE` | 3 |
+| SMTP attempted | 0 |
+| `NOT_CLASSIFIED` | 25 |
+
+Non-fatal DNS subcomponent diagnostics were recorded on all rows (`dmarc` 24,
+`txt` 22, `a` 17, `mx` 13, `primary-mx-ip` 6) and are not assessment failures.
+
+### 17.8 MaxMind runtime result
+
+The operator-supplied `data/maxmind/GeoLite2-ASN.mmdb` (9,072,814 bytes,
+SHA-256 `ba7c4964c71b51d28dc23eefd5e4376801bf90472d26f766648aae003af9388e`,
+build `2026-11-18T08:15:16Z`) loaded through the existing `DnsIntel`
+project-root default, which is the same default used by
+`ShieldConfig.asnDbPath`. ASN availability was true on all 25 assessments; 6
+produced an ASN number and org, while 19 remained null because no resolvable
+primary MX IP was available. No ASN risk registry or fabricated value was
+introduced.
+
+### 17.9 Enforcement isolation
+
+The pre-pilot audit baseline and post-pilot state are identical for every
+enforcement/verification table: blocked domains 0, allowed domains 0, blocked
+MX hosts/IPs 0, temporary restrictions 0, verification logs 0, velocity
+observations 0, domain intelligence 0, source snapshots 2 and source evidence
+15,222. Only 1 campaign row, 25 campaign items and 25 append-only
+`domain_assessments` rows were added. Source snapshot IDs, hashes and current
+evidence counts did not change during campaign execution. The legacy database
+hash remains `97e8d54f…`.
+
+### 17.10 Outcome and limitations
+
+The controlled 25-domain pilot succeeded. It validated canonical database
+creation, both source synchronizations, frozen Source C selection, exact-host
+provenance, atomic campaign/checkpoint/assessment persistence, MaxMind loading,
+enforcement isolation and resumable campaign records without running the
+remaining 10,430 candidates.
+
+Limitations: one 25-domain pilot only; 10 of 25 DNS observations were
+unavailable, so infrastructure coverage is partial; Source C's publisher count
+may drift; the canonical database is local, mutable and Git-ignored; leases
+coordinate same-database workers only; no SMTP, permanent classification,
+timer activation, deployment or push occurred. OD-02/OD-03/OD-18 remain
+**OPEN**, OD-12/EX-16 are unchanged, and permanent classification remains
+**DISABLED**.
