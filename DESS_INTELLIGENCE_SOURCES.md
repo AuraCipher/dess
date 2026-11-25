@@ -1436,3 +1436,158 @@ beyond exit status/journal; feeds can drift or be unavailable; scheduling
 grants no classification authority or independent corroboration. OD-02/OD-03/
 OD-18 remain **OPEN**, and permanent automatic classification remains
 **DISABLED**.
+
+## 16. Phase 6I — resumable bulk candidate-assessment campaigns (2026-11-24)
+
+### 16.1 Purpose and boundary
+
+Phase 6I adds an **operator-invoked orchestration layer** for bulk campaigns
+over the existing Phase 6C assessment engine and the Phase 6B/6F candidate
+sources. It adds no new intelligence source, no new DNS/SMTP engine, no new
+assessment schema, no scheduler, no startup work, no HTTP surface, no
+classification authority and no enforcement. The existing source registry,
+parsers, snapshot ledger, withdrawal rules, 72-hour source freshness policy,
+candidate selection rules and `domain_assessments` semantics remain
+authoritative. SMTP is structurally unavailable in bulk campaigns; the existing
+Phase 6C command remains the only SMTP entry point.
+
+Campaigns are explicit, bounded and resumable. They freeze a candidate set and
+its provenance before any DNS work, then persist per-hostname progress so a
+crash, `SIGINT`/`SIGTERM`, or operator pause can be resumed without repeating
+completed work.
+
+### 16.2 Frozen candidate provenance
+
+Every campaign records exactly one origin:
+
+| Origin | Candidate source | Frozen provenance | Independence claim |
+|---|---|---|---|
+| `SOURCE_SNAPSHOT` | Latest validated+activated snapshot of `DESS-SRC-002` (FakeFilter), `DESS-SRC-003` (Source C), or both | Source IDs, per-source role/qualification, snapshot IDs, artifact SHA-256, raw source timestamps, lineage refs | None beyond the existing registry lineage; FakeFilter↔Source C remains `POTENTIAL_CORRELATION` |
+| `OPERATOR_INPUT` | Phase 6F operator file | `OPERATOR_PROVIDED_CANDIDATE_INPUT` only, exact-byte file SHA-256, zero snapshots, zero source refs, `lineageState='UNKNOWN'` | Operator input is **not** an independent intelligence source; it is a candidate list, not disposability evidence |
+
+Selections copy candidate provenance verbatim. The campaign store rejects
+invented snapshot IDs, source refs, mixed origins and fabricated lineage. The
+campaign never promotes an operator candidate into source evidence, a
+blocklist, an allowlist, an MX restriction, a score, a restriction or a
+classification.
+
+Source C (`DESS-SRC-003`) is the **default** feed because it carries the
+existing 10,400-domain dataset; FakeFilter remains an explicit choice, and
+`--source all` creates a union campaign. Source selection reads only the latest
+validated+activated snapshot and current-view rows, so withdrawn historical
+entries are not silently reintroduced. `--all` above the hard campaign cap
+(`MAX_CAMPAIGN_ITEMS = 1,000,000`) is rejected rather than truncated.
+
+Deduplication is by **exact canonical hostname only**. Subdomains are never
+collapsed into a parent, parents are never inferred from children, and email
+local parts are never stored. Operator email records contribute only their
+exact hostname; the local part is discarded before the candidate set is built.
+
+### 16.3 Persistent campaign records
+
+Two forward-only tables were added to `src/core/db/schema.sql`:
+
+- `assessment_campaigns` — frozen origin, source/snapshot identity, selection
+  limit/availability/truncation, operator exact-byte SHA-256, force-reassess
+  flag, status, retry generation, timestamps, failure code and counts.
+- `assessment_campaign_items` — one row per frozen exact hostname with source
+  provenance, status (`PENDING`, `IN_PROGRESS`, `COMPLETED`, `FAILED`,
+  `SKIPPED_FRESH`), attempts, correlation ID, assessment ID, failure code,
+  timestamps and expiring claim/lease fields.
+
+`domain_assessments` remains append-only and unchanged. Campaign creation
+commits the campaign plus every item in **one transaction before any DNS
+work**; later source syncs or operator-file edits cannot change the frozen set.
+The runner captures the assessment result in memory and commits the append-only
+assessment row plus the item checkpoint in **one SQLite transaction** using the
+claim's correlation ID, closing the crash window where an assessment could be
+persisted without its checkpoint. Identical replay is idempotent. No database
+transaction is open during DNS.
+
+### 16.4 Freshness reuse
+
+Before assessment, the runner reuses the latest **successful** persisted
+assessment when it is no more than 24 hours old. The item becomes
+`SKIPPED_FRESH` and retains the exact assessment ID; the store verifies that
+the supplied ID is still the latest successful assessment at skip time. A
+failed latest attempt is **never** fresh, even when an older success exists.
+Reuse is an operational work-avoidance rule, not a classification claim.
+`--force-reassess` disables reuse for a **new** campaign and is not a
+mid-campaign resume override.
+
+### 16.5 Retry and interruption policy
+
+Item attempts are bounded (`DEFAULT_CAMPAIGN_ITEM_MAX_ATTEMPTS = 3`) and
+exhausted items terminate as `FAILED` with `ATTEMPTS_EXHAUSTED`. There are no
+automatic retries. `--retry-failed` is explicit, requires `--resume`, resets
+only `FAILED` items, increments a bounded retry generation
+(`MAX_CAMPAIGN_RETRY_GENERATIONS = 3`) and never repeats `COMPLETED` or
+`SKIPPED_FRESH` work. Stale/expired leases are recoverable; a crash does not
+strand an item permanently.
+
+On `SIGINT`/`SIGTERM`, the runner stops scheduling new candidates, lets active
+work finish and persist, marks the campaign `PAUSED`, and exits with the
+documented code **130**. Resume uses the frozen campaign and does not duplicate
+already-persisted items.
+
+### 16.6 Runner and concurrency
+
+Defaults: concurrency 2, maximum 4; no SMTP; existing DNS timeouts; progress
+persisted after every completion. Claims use expiring leases (default 10
+minutes, maximum 6 hours), and claim/update transactions are short. The
+campaign final status is derived from persistent item counts
+(`COMPLETED` vs `COMPLETED_WITH_ERRORS`), not in-memory counters. Leases
+coordinate workers sharing one SQLite database; there is no multi-host
+distributed lock.
+
+### 16.7 CLI
+
+```bash
+npm run verify:intel:batch -- --source sourcec          # dry-run preview (default)
+npm run verify:intel:batch -- --source sourcec --execute
+npm run verify:intel:batch -- --status <campaign-id>
+npm run verify:intel:batch -- --resume <campaign-id> --retry-failed --execute
+```
+
+Supported options: `--source sourcec|fakefilter|all`, `--input-file`,
+`--limit`, `--all`, `--execute`, `--resume <id>`, `--status <id>`,
+`--retry-failed`, `--force-reassess`, `--json`, `--db`. Dry-run is the default
+and performs no DNS, no SMTP, no campaign creation, no schema application and
+no database write. Execution requires `--execute`. `--status` and resume
+previews open an existing database read-only and refuse a missing database
+instead of creating one. Exit codes: `0` success, `1` completed with failures
+or orchestration failure, `2` usage/input/state error, `130` interrupted.
+
+Progress derives from persistent records and reports the campaign ID, origin,
+totals, completed/failed/pending/skipped counts, active/expired leases,
+elapsed time, retry generation, latest failure code and snapshot IDs. No raw
+email address is emitted. A new campaign ID is generated and printed so the
+operator can later inspect or resume it.
+
+### 16.8 Isolation
+
+Campaign execution opens the store with `maintenance: false` and
+`autoSeedIfEmpty: false`, so it cannot purge verification logs, velocity
+observations, blocklists, allowlists, MX restrictions, source
+snapshots/evidence, risk/outcomes or classifications as a side effect. Only
+`assessment_campaigns`, `assessment_campaign_items` and append-only
+`NOT_CLASSIFIED` `domain_assessments` rows are written. Dry-run and status use
+a true read-only SQLite connection. No classification state becomes reachable,
+and `CONFIRMED_DISPOSABLE` remains unreachable.
+
+### 16.9 Verification and operational limits
+
+Phase 6I added 47 tests across four files: campaign store (20), selection and
+freshness (11), runner (6), and CLI integration (10). Full suite
+**894/894 across 27 files** (847 prior unweakened), `npx tsc --noEmit` clean,
+`git diff --check` clean. The canonical `src/core/data/dess.sqlite` remains
+**absent** in this workspace; the legacy `dist/src/core/data/dess.sqlite` was
+not migrated or treated as canonical. The blueprint MD5 remains
+`ea6d7108586a5bb0e4d6c7928a10fd3e`.
+
+**No real 10,400-domain campaign was run.** A real source campaign requires an
+explicit operator sync/import of Source C into the canonical database first.
+Freshness reuse is operational only; source evidence is not re-verified by a
+campaign; operator input remains non-independent; and scheduling/classification
+authority is unchanged. OD-02/OD-03/OD-18 remain **OPEN**, and permanent
+automatic classification remains **DISABLED**.
