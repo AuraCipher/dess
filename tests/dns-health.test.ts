@@ -1,5 +1,5 @@
 /**
- * [DESS] Phase 6K.3 — host DNS resolver health diagnostics.
+ * [DESS] Phase 6K.3/6K.4 — host DNS resolver health diagnostics.
  *
  * Fully offline: resolver discovery is exercised through injected file/command
  * doubles, every DNS query through a controlled resolver factory, DnsIntel
@@ -25,7 +25,9 @@ import {
   buildConsistency,
   buildMetrics,
   buildPathComparisons,
+  buildVariationSummary,
   canonicalizeAnswers,
+  canonicalizeCnameChain,
   classifyHealthError,
   comparisonSignature,
   computeLatencyStats,
@@ -33,6 +35,7 @@ import {
   DnsHealthTimeoutError,
   isDefinitiveOutcome,
   isFailureOutcome,
+  normalizeAddressResponse,
   percent,
 } from '../src/core/dns-health/metrics';
 import {
@@ -46,6 +49,7 @@ import {
 } from '../src/core/dns-health/run';
 import type {
   DiscoveredUpstream,
+  DnsHealthAnswerMetadata,
   DnsHealthClock,
   DnsHealthMetrics,
   DnsHealthQueryRecord,
@@ -310,6 +314,27 @@ function baseRecord(overrides: Partial<DnsHealthQueryRecord> = {}): DnsHealthQue
     answers: ['192.0.2.10'],
     ...overrides,
   };
+}
+
+/** Address observation with TTL/order/CNAME metadata for semantic tests. */
+function addressRecord(
+  overrides: Partial<DnsHealthQueryRecord> = {},
+  metadata: Partial<DnsHealthAnswerMetadata> = {},
+): DnsHealthQueryRecord {
+  const answers = overrides.answers ?? ['192.0.2.10'];
+  return baseRecord({
+    ...overrides,
+    answerMetadata: {
+      rawAnswers: [...answers],
+      ttlSeconds: answers.map(() => 300),
+      cnameChain: [],
+      cnameStatus: 'absent',
+      cnameErrorCode: null,
+      cnameDurationMs: 1,
+      malformedAnswers: [],
+      ...metadata,
+    },
+  });
 }
 
 function answerFor(recordType: DnsHealthRecordType): string[] {
@@ -956,7 +981,7 @@ describe('C. Qualification and operator recommendations', () => {
     expect(repeated?.detail).toContain(SECONDARY.address);
   });
 
-  it('21. blocks qualification for inconsistent repeated answers', () => {
+  it('21. accepts valid A/AAAA rotation but blocks non-address answer contradictions', () => {
     const records = buildMatrix({ rounds: 2 });
     const first = records.find(
       (record) =>
@@ -968,10 +993,29 @@ describe('C. Qualification and operator recommendations', () => {
     );
     if (first === undefined || second === undefined) throw new Error('matrix fixture incomplete');
     second.answers = ['192.0.2.99'];
-    const result = qualificationFor(records);
-    expect(result.result).toBe('NOT_QUALIFIED');
+    const accepted = qualificationFor(records);
+    expect(accepted.result).toBe('QUALIFIED');
+    const acceptedCondition = accepted.conditions.find(
+      (condition) => condition.id === 'consistent_repeated_answers',
+    );
+    expect(acceptedCondition?.met).toBe(true);
+    expect(acceptedCondition?.detail).toContain('valid address rotation');
+
+    const nonAddress = buildMatrix({ rounds: 2 });
+    const mxFirst = nonAddress.find(
+      (record) =>
+        record.resolverId === 'os' && record.recordType === 'MX' && record.round === 1,
+    );
+    const mxSecond = nonAddress.find(
+      (record) =>
+        record.resolverId === 'os' && record.recordType === 'MX' && record.round === 2,
+    );
+    if (mxFirst === undefined || mxSecond === undefined) throw new Error('matrix fixture incomplete');
+    mxSecond.answers = ['20 mail2.example.com'];
+    const blocked = qualificationFor(nonAddress);
+    expect(blocked.result).toBe('NOT_QUALIFIED');
     expect(
-      result.conditions.find((condition) => condition.id === 'consistent_repeated_answers')?.met,
+      blocked.conditions.find((condition) => condition.id === 'consistent_repeated_answers')?.met,
     ).toBe(false);
   });
 
@@ -1514,5 +1558,413 @@ describe('E. CLI and read-only guarantees', () => {
       scripts: Record<string, string>;
     };
     expect(packageJson.scripts['diagnose:dns']).toBe('tsx scripts/diagnose-dns.ts');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* D. Semantic answer variability (Phase 6K.4)                         */
+/* ------------------------------------------------------------------ */
+
+describe('D. Semantic answer variability', () => {
+  function osARecord(round: number): DnsHealthQueryRecord {
+    const record = buildMatrix({ rounds: 2 }).find(
+      (entry) =>
+        entry.resolverId === 'os' && entry.recordType === 'A' && entry.round === round,
+    );
+    if (record === undefined) throw new Error('matrix fixture incomplete');
+    return record;
+  }
+
+  it('43. identical definitive answers remain stable', () => {
+    const cells = buildConsistency([
+      addressRecord({ round: 1 }),
+      addressRecord({ round: 2, observation: 'repeated' }),
+    ]);
+    expect(cells).toHaveLength(1);
+    expect(cells[0]).toMatchObject({
+      consistent: true,
+      classification: 'stable',
+      acceptable: true,
+      roundsWithDefinitive: 2,
+      roundsWithFailure: 0,
+    });
+    expect(cells[0].detail).toContain('identical answer sets');
+    expect(cells[0].observedFingerprints).toHaveLength(1);
+  });
+
+  it('44. different valid A records are recorded as accepted address variability', () => {
+    const cells = buildConsistency([
+      addressRecord({ round: 1 }),
+      addressRecord(
+        { round: 2, observation: 'repeated', answers: ['192.0.2.99'] },
+        { rawAnswers: ['192.0.2.99'] },
+      ),
+    ]);
+    expect(cells[0]).toMatchObject({
+      consistent: false,
+      classification: 'valid_address_variation',
+      acceptable: true,
+      roundsWithDefinitive: 2,
+    });
+    expect(cells[0].signatures).toHaveLength(2);
+    expect(cells[0].observedFingerprints.map((entry) => entry.observations)).toEqual([1, 1]);
+    expect(cells[0].detail).toContain('address rotation alone is not treated as resolver instability');
+
+    const summary = buildVariationSummary(cells);
+    expect(summary.validAddressVariation).toBe(1);
+    expect(summary.acceptedVariableCells).toBe(1);
+    expect(summary.blockingCells).toBe(0);
+  });
+
+  it('45. different valid AAAA records are recorded as accepted address variability', () => {
+    const cells = buildConsistency([
+      addressRecord({
+        recordType: 'AAAA',
+        queryName: 'example.com',
+        answers: ['2001:db8::10'],
+      }),
+      addressRecord(
+        {
+          recordType: 'AAAA',
+          queryName: 'example.com',
+          round: 2,
+          observation: 'repeated',
+          answers: ['2001:db8::20'],
+        },
+        { rawAnswers: ['2001:db8::20'] },
+      ),
+    ]);
+    expect(cells[0]).toMatchObject({
+      recordType: 'AAAA',
+      classification: 'valid_address_variation',
+      acceptable: true,
+    });
+    expect(cells[0].signatures).toHaveLength(2);
+    expect(buildVariationSummary(cells).acceptedVariableCells).toBe(1);
+  });
+
+  it('46. RRset reordering is non-semantic and does not block qualification', () => {
+    const first = addressRecord(
+      { round: 1, answers: ['192.0.2.10', '192.0.2.11'] },
+      { rawAnswers: ['192.0.2.10', '192.0.2.11'] },
+    );
+    const second = addressRecord(
+      { round: 2, observation: 'repeated', answers: ['192.0.2.10', '192.0.2.11'] },
+      { rawAnswers: ['192.0.2.11', '192.0.2.10'] },
+    );
+    const cells = buildConsistency([first, second]);
+    expect(cells[0]).toMatchObject({
+      consistent: true,
+      classification: 'order_only',
+      acceptable: true,
+    });
+    expect(cells[0].signatures).toHaveLength(1);
+  });
+
+  it('47. TTL-only changes are non-semantic and do not block qualification', () => {
+    const cells = buildConsistency([
+      addressRecord({ round: 1 }, { ttlSeconds: [300] }),
+      addressRecord({ round: 2, observation: 'repeated' }, { ttlSeconds: [120] }),
+    ]);
+    expect(cells[0]).toMatchObject({
+      consistent: true,
+      classification: 'ttl_only',
+      acceptable: true,
+    });
+    expect(cells[0].ttlSeconds).toEqual([120, 300]);
+    expect(cells[0].detail).toContain('TTL-only');
+  });
+
+  it('48. CNAME-chain changes are inconclusive rather than automatic instability', () => {
+    const cells = buildConsistency([
+      addressRecord(
+        { round: 1 },
+        { cnameChain: ['edge-a.cdn.example'], cnameStatus: 'present' },
+      ),
+      addressRecord(
+        { round: 2, observation: 'repeated' },
+        { cnameChain: ['edge-b.cdn.example'], cnameStatus: 'present' },
+      ),
+    ]);
+    expect(cells[0]).toMatchObject({
+      consistent: true,
+      classification: 'cname_chain_change',
+      acceptable: null,
+      cnameStatus: 'changed',
+    });
+    expect(cells[0].cnameChains).toEqual(['edge-a.cdn.example', 'edge-b.cdn.example']);
+
+    const records = buildMatrix({ rounds: 2 });
+    for (const record of records) {
+      if (record.resolverId !== 'os' || record.recordType !== 'A') continue;
+      record.answerMetadata = {
+        rawAnswers: ['192.0.2.10'],
+        ttlSeconds: [300],
+        cnameChain: [record.round === 1 ? 'edge-a.cdn.example' : 'edge-b.cdn.example'],
+        cnameStatus: 'present',
+        cnameErrorCode: null,
+        cnameDurationMs: 1,
+        malformedAnswers: [],
+      };
+    }
+    const result = qualificationFor(records);
+    expect(result.result).toBe('INCONCLUSIVE');
+    const condition = result.conditions.find(
+      (entry) => entry.id === 'consistent_repeated_answers',
+    );
+    expect(condition?.met).toBeNull();
+    expect(condition?.detail).toContain('CNAME chain');
+  });
+
+  it('49. response-code changes block qualification', () => {
+    const cells = buildConsistency([
+      addressRecord({ round: 1 }),
+      addressRecord(
+        { round: 2, observation: 'repeated', outcome: 'nodata', answers: [] },
+        { rawAnswers: [], ttlSeconds: [], cnameStatus: 'absent' },
+      ),
+    ]);
+    expect(cells[0]).toMatchObject({
+      classification: 'response_code_change',
+      acceptable: false,
+      roundsWithDefinitive: 2,
+      roundsWithFailure: 0,
+    });
+
+    const records = buildMatrix({ rounds: 2 });
+    const second = records.find(
+      (record) =>
+        record.resolverId === 'os' && record.recordType === 'A' && record.round === 2,
+    );
+    if (second === undefined) throw new Error('matrix fixture incomplete');
+    second.outcome = 'nodata';
+    second.answers = [];
+    const result = qualificationFor(records);
+    expect(result.result).toBe('NOT_QUALIFIED');
+    expect(
+      result.conditions.find((condition) => condition.id === 'consistent_repeated_answers')?.met,
+    ).toBe(false);
+    expect(
+      result.conditions.find((condition) => condition.id === 'no_query_failures')?.met,
+    ).toBe(true);
+  });
+
+  it('50. a timeout mixed with a definitive success blocks qualification', () => {
+    const cells = buildConsistency([
+      addressRecord({ round: 1 }),
+      baseRecord({
+        round: 2,
+        observation: 'repeated',
+        outcome: 'timeout',
+        answers: [],
+        errorCode: 'EDESSQUERYTIMEOUT',
+        diagnostic: 'query deadline exceeded',
+      }),
+    ]);
+    expect(cells[0]).toMatchObject({
+      classification: 'mixed_outcome',
+      acceptable: false,
+      roundsWithDefinitive: 1,
+      roundsWithFailure: 1,
+    });
+
+    const records = buildMatrix({ rounds: 2 });
+    const second = records.find(
+      (record) =>
+        record.resolverId === 'os' && record.recordType === 'A' && record.round === 2,
+    );
+    if (second === undefined) throw new Error('matrix fixture incomplete');
+    second.outcome = 'timeout';
+    second.answers = [];
+    second.errorCode = 'EDESSQUERYTIMEOUT';
+    const result = qualificationFor(records);
+    expect(result.result).toBe('NOT_QUALIFIED');
+    expect(
+      result.conditions.find((condition) => condition.id === 'no_query_failures')?.met,
+    ).toBe(false);
+  });
+
+  it('51. SERVFAIL and REFUSED are operational failures, not variability', () => {
+    const cells = buildConsistency([
+      baseRecord({ round: 1, outcome: 'servfail', answers: [], errorCode: 'ESERVFAIL' }),
+      baseRecord({
+        round: 2,
+        observation: 'repeated',
+        outcome: 'refused',
+        answers: [],
+        errorCode: 'EREFUSED',
+      }),
+    ]);
+    expect(cells[0]).toMatchObject({
+      classification: 'operational_failure',
+      acceptable: false,
+      roundsWithDefinitive: 0,
+      roundsWithFailure: 2,
+    });
+
+    const records = buildMatrix({ rounds: 2 });
+    for (const record of records) {
+      if (record.resolverId !== 'os' || record.recordType !== 'A') continue;
+      record.outcome = record.round === 1 ? 'servfail' : 'refused';
+      record.answers = [];
+      record.errorCode = record.round === 1 ? 'ESERVFAIL' : 'EREFUSED';
+    }
+    const result = qualificationFor(records);
+    expect(result.result).toBe('NOT_QUALIFIED');
+    expect(
+      result.conditions.find((condition) => condition.id === 'consistent_repeated_answers')?.met,
+    ).toBe(false);
+  });
+
+  it('52. malformed address data is preserved and blocks qualification', async () => {
+    const normalized = normalizeAddressResponse('A', [
+      { address: '192.0.2.10', ttl: 300 },
+      { address: 'not-an-address', ttl: 60 },
+    ]);
+    expect(normalized.records).toEqual([{ address: '192.0.2.10', ttlSeconds: 300 }]);
+    expect(normalized.malformedAnswers).toEqual(['not-an-address']);
+    expect(normalized.rawAnswers).toEqual(['192.0.2.10', 'not-an-address']);
+    expect(canonicalizeCnameChain(['Edge.Example.COM.', 'edge.example.com'])).toEqual([
+      'edge.example.com',
+    ]);
+
+    const cells = buildConsistency([
+      addressRecord({ round: 1 }, { malformedAnswers: ['not-an-address'] }),
+      addressRecord(
+        { round: 2, observation: 'repeated' },
+        { malformedAnswers: ['not-an-address'] },
+      ),
+    ]);
+    expect(cells[0]).toMatchObject({
+      classification: 'malformed_answer',
+      acceptable: false,
+    });
+
+    const malformedHandler: ResolverHandler = (method, name, servers) => {
+      if (method === 'resolve4') return ['192.0.2.10', 'not-an-address'];
+      return healthyHandler(method, name, servers);
+    };
+    const report = await runDnsHealthDiagnostic({
+      controls: ['example.com'],
+      rounds: 2,
+      discovery: makeDiscovery([PRIMARY]),
+      clock: new TestClock(),
+      resolverFactory: makeResolverFactory(malformedHandler, []),
+      dnsIntelFactory: makeDnsIntel().factory,
+    });
+    const addressRecords = report.queries.filter(
+      (record) => record.resolverKind === 'os' && record.recordType === 'A',
+    );
+    expect(addressRecords.length).toBeGreaterThan(0);
+    expect(
+      addressRecords.every(
+        (record) =>
+          record.outcome === 'resolver_error' && record.errorCode === 'EDESSMALFORMEDANSWER',
+      ),
+    ).toBe(true);
+    expect(addressRecords[0].answerMetadata?.malformedAnswers).toEqual(['not-an-address']);
+    expect(report.qualification.result).toBe('NOT_QUALIFIED');
+  });
+
+  it('53. repeated legitimate variability remains qualified and summarized', () => {
+    const records = buildMatrix({ rounds: 4 });
+    for (const record of records) {
+      if (record.resolverId !== 'os' || record.recordType !== 'A') continue;
+      record.answers = record.round % 2 === 0 ? ['192.0.2.11'] : ['192.0.2.10'];
+    }
+    const cells = buildConsistency(records);
+    const variating = cells.find(
+      (cell) => cell.resolverId === 'os' && cell.recordType === 'A',
+    );
+    expect(variating).toMatchObject({
+      classification: 'valid_address_variation',
+      acceptable: true,
+      roundsWithDefinitive: 4,
+    });
+    expect(variating?.observedFingerprints).toHaveLength(2);
+    expect(variating?.observedFingerprints.map((entry) => entry.rounds)).toEqual([
+      [1, 3],
+      [2, 4],
+    ]);
+    const summary = buildVariationSummary(cells);
+    expect(summary.validAddressVariation).toBeGreaterThanOrEqual(1);
+    expect(summary.acceptedVariableCells).toBeGreaterThanOrEqual(1);
+    expect(summary.blockingCells).toBe(0);
+
+    const result = qualificationFor(records, { rounds: 4 });
+    expect(result.result).toBe('QUALIFIED');
+    expect(
+      result.conditions.find((condition) => condition.id === 'consistent_repeated_answers')
+        ?.detail,
+    ).toContain('valid address rotation');
+  });
+
+  it('54. a genuine failure is not masked by legitimate variability', () => {
+    const records = buildMatrix({ rounds: 4 });
+    for (const record of records) {
+      if (record.resolverId !== 'os' || record.recordType !== 'A') continue;
+      record.answers = record.round % 2 === 0 ? ['192.0.2.11'] : ['192.0.2.10'];
+    }
+    const failing = records.find(
+      (record) =>
+        record.resolverId === 'os' &&
+        record.recordType === 'MX' &&
+        record.round === 3,
+    );
+    if (failing === undefined) throw new Error('matrix fixture incomplete');
+    failing.outcome = 'timeout';
+    failing.answers = [];
+    failing.errorCode = 'EDESSQUERYTIMEOUT';
+
+    const cells = buildConsistency(records);
+    const summary = buildVariationSummary(cells);
+    expect(summary.validAddressVariation).toBeGreaterThanOrEqual(1);
+    expect(summary.blockingCells).toBe(1);
+
+    const result = qualificationFor(records, { rounds: 4 });
+    expect(result.result).toBe('NOT_QUALIFIED');
+    expect(
+      result.conditions.find((condition) => condition.id === 'no_query_failures')?.met,
+    ).toBe(false);
+    expect(result.unmetReasons.some((reason) => reason.includes('resolver failure'))).toBe(true);
+  });
+
+  it('55. human output shows accepted variability with fingerprints', async () => {
+    const perServerCalls = new Map<string, number>();
+    const alternating: ResolverHandler = (method, name, servers) => {
+      if (method === 'resolve4') {
+        const key = servers.join(',');
+        const count = (perServerCalls.get(key) ?? 0) + 1;
+        perServerCalls.set(key, count);
+        return count % 2 === 0 ? ['192.0.2.11'] : ['192.0.2.10'];
+      }
+      return healthyHandler(method, name, servers);
+    };
+    const report = await runDnsHealthDiagnostic({
+      controls: ['example.com'],
+      rounds: 2,
+      discovery: makeDiscovery([PRIMARY]),
+      clock: new TestClock(),
+      resolverFactory: makeResolverFactory(alternating, []),
+      dnsIntelFactory: makeDnsIntel().factory,
+    });
+    expect(report.qualification.result).toBe('QUALIFIED');
+    expect(report.variationSummary.acceptedVariableCells).toBeGreaterThanOrEqual(1);
+
+    const lines: string[] = [];
+    const io: DnsHealthCliIo = {
+      out: (line) => lines.push(line),
+      err: (line) => lines.push(line),
+    };
+    const code = await runDnsHealthCli(['--rounds', '2'], io, {
+      runDiagnostic: async () => report,
+    });
+    const output = lines.join('\n');
+    expect(code).toBe(0);
+    expect(output).toContain('Repeated-round semantic variability');
+    expect(output).toContain('accepted variability');
+    expect(output).toContain('valid_address_variation');
+    expect(output).toContain('fingerprints:');
+    expect(output).not.toContain('INCONSISTENT_DNS_ANSWERS');
   });
 });
