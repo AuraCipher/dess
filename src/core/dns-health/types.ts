@@ -1,5 +1,6 @@
 /**
- * [DESS] dns-health/types.ts — Phase 6K.3 sustained host DNS resolver health.
+ * [DESS] dns-health/types.ts — Phase 6K.3/6K.4 sustained host DNS resolver
+ * health, including Phase 6K.4 semantic answer-variability evidence.
  *
  * Read-only diagnostic contracts. Nothing in this subsystem writes SQLite,
  * synchronizes sources, creates assessments or campaigns, sends SMTP, starts
@@ -11,7 +12,7 @@ import type { MxRecord } from 'node:dns';
 import type { DnsInspectionResult, DnsInspectionStatus } from '../engine/dns-intel';
 
 /** Implementation identity persisted only in diagnostic output. */
-export const DNS_HEALTH_IMPLEMENTATION_VERSION = 'dess-dns-health/1';
+export const DNS_HEALTH_IMPLEMENTATION_VERSION = 'dess-dns-health/2';
 
 /** Fixed public control names required by the Phase 6K.3 directive. */
 export const DNS_HEALTH_CONTROL_NAMES = ['example.com', 'iana.org', 'google.com'] as const;
@@ -158,13 +159,26 @@ export interface HostDnsDiscoveryOptions {
 /* Query execution                                                     */
 /* ------------------------------------------------------------------ */
 
-/** Narrow promise-based resolver contract used by the diagnostic. */
+/** One A/AAAA record with the TTL reported by the resolver, when available. */
+export interface DnsHealthAddressRecord {
+  readonly address: string;
+  readonly ttl: number;
+}
+
+/**
+ * Narrow promise-based resolver contract used by the diagnostic. The TTL and
+ * CNAME methods are optional so a minimal resolver double can still exercise
+ * the original matrix; the production resolver implements all of them.
+ */
 export interface DnsHealthResolver {
   resolve4(name: string): Promise<string[]>;
   resolve6(name: string): Promise<string[]>;
   resolveMx(name: string): Promise<MxRecord[]>;
   resolveTxt(name: string): Promise<string[][]>;
   cancel(): void;
+  resolve4WithTtl?(name: string): Promise<readonly DnsHealthAddressRecord[]>;
+  resolve6WithTtl?(name: string): Promise<readonly DnsHealthAddressRecord[]>;
+  resolveCname?(name: string): Promise<readonly string[]>;
 }
 
 export type DnsHealthResolverFactory = (servers: readonly string[]) => DnsHealthResolver;
@@ -180,6 +194,23 @@ export interface DnsHealthClock {
   now(): number;
   setTimeout(callback: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
+}
+
+export type DnsHealthCnameStatus = 'present' | 'absent' | 'error' | 'unavailable';
+
+/**
+ * Evidence needed to distinguish semantic DNS changes from non-semantic ones.
+ * `rawAnswers` preserves response order; `ttlSeconds` is aligned to it. CNAME
+ * capture is best-effort and never replaces the primary A/AAAA outcome.
+ */
+export interface DnsHealthAnswerMetadata {
+  readonly rawAnswers: readonly string[];
+  readonly ttlSeconds: readonly (number | null)[];
+  readonly cnameChain: readonly string[] | null;
+  readonly cnameStatus: DnsHealthCnameStatus;
+  readonly cnameErrorCode: string | null;
+  readonly cnameDurationMs: number;
+  readonly malformedAnswers: readonly string[];
 }
 
 export interface DnsHealthQueryRecord {
@@ -198,6 +229,8 @@ export interface DnsHealthQueryRecord {
   readonly errorCode: string | null;
   readonly diagnostic: string | null;
   readonly answers: readonly string[];
+  /** Present for A/AAAA observations; absent for other record types. */
+  readonly answerMetadata?: DnsHealthAnswerMetadata | null;
 }
 
 export interface DnsIntelInspection {
@@ -247,15 +280,62 @@ export interface DnsHealthMetrics {
   readonly latency: DnsHealthLatencyStats;
 }
 
+export type DnsHealthAnswerVariation =
+  | 'stable'
+  | 'valid_address_variation'
+  | 'order_only'
+  | 'ttl_only'
+  | 'order_and_ttl_only'
+  | 'cname_chain_change'
+  | 'response_code_change'
+  | 'content_change'
+  | 'malformed_answer'
+  | 'operational_failure'
+  | 'mixed_outcome'
+  | 'insufficient_data';
+
+export interface DnsHealthAnswerFingerprint {
+  readonly signature: string;
+  readonly observations: number;
+  readonly rounds: readonly number[];
+}
+
 export interface DnsHealthConsistencyCell {
   readonly resolverId: string;
   readonly control: string;
   readonly recordType: DnsHealthRecordType;
   readonly roundsWithDefinitive: number;
+  readonly roundsWithFailure: number;
   readonly signatures: readonly string[];
-  /** null when fewer than two definitive observations exist. */
+  /** Exact canonical answer/status agreement, not the qualification signal. */
   readonly consistent: boolean | null;
+  readonly classification: DnsHealthAnswerVariation;
+  /** true = acceptable variation, false = blocks qualification, null = inconclusive. */
+  readonly acceptable: boolean | null;
+  readonly observedFingerprints: readonly DnsHealthAnswerFingerprint[];
+  readonly ttlSeconds: readonly number[];
+  readonly cnameChains: readonly string[];
+  readonly cnameStatus: 'stable' | 'changed' | 'unavailable' | 'not_applicable';
   readonly detail: string;
+}
+
+export interface DnsHealthVariationSummary {
+  readonly totalCells: number;
+  readonly stable: number;
+  readonly validAddressVariation: number;
+  readonly orderOnly: number;
+  readonly ttlOnly: number;
+  readonly orderAndTtlOnly: number;
+  readonly cnameChainChange: number;
+  readonly responseCodeChange: number;
+  readonly contentChange: number;
+  readonly malformedAnswer: number;
+  readonly operationalFailure: number;
+  readonly mixedOutcome: number;
+  readonly insufficientData: number;
+  readonly acceptedVariableCells: number;
+  readonly blockingCells: number;
+  readonly inconclusiveCells: number;
 }
 
 export interface DnsHealthPathComparison {
@@ -325,6 +405,7 @@ export interface DnsHealthReport {
     readonly overall: DnsHealthMetrics;
   };
   readonly consistency: readonly DnsHealthConsistencyCell[];
+  readonly variationSummary: DnsHealthVariationSummary;
   readonly pathComparisons: readonly DnsHealthPathComparison[];
   readonly qualification: DnsHealthQualification;
   readonly recommendations: readonly DnsHealthRecommendation[];

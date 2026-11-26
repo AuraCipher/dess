@@ -1,5 +1,5 @@
 /**
- * [DESS] diagnose-dns CLI — Phase 6K.3 sustained host DNS resolver health.
+ * [DESS] diagnose-dns CLI — Phase 6K.3/6K.4 sustained host DNS resolver health.
  *
  *   npm run diagnose:dns -- [--rounds N] [--json] [--status] [--help]
  *
@@ -16,7 +16,7 @@
  *   3 = INCONCLUSIVE
  */
 
-import type { HostDnsDiscovery } from '../src/core/dns-health/types';
+import type { DnsHealthConsistencyCell, HostDnsDiscovery } from '../src/core/dns-health/types';
 import type { DnsHealthReport } from '../src/core/dns-health/types';
 import {
   DNS_HEALTH_DEFAULT_ROUNDS,
@@ -199,6 +199,16 @@ function formatDiscovery(discovery: HostDnsDiscovery): string[] {
   return lines;
 }
 
+function formatFingerprints(cell: DnsHealthConsistencyCell): string {
+  if (cell.observedFingerprints.length === 0) return 'no definitive fingerprint';
+  return cell.observedFingerprints
+    .map(
+      (fingerprint) =>
+        `${fingerprint.signature.replace(/\u0000/g, ', ')} x${fingerprint.observations} (rounds ${fingerprint.rounds.join(',')})`,
+    )
+    .join(' | ');
+}
+
 function formatReport(report: DnsHealthReport): string[] {
   const lines: string[] = [];
   lines.push('DESS host DNS resolver health diagnostic (read-only)');
@@ -232,14 +242,63 @@ function formatReport(report: DnsHealthReport): string[] {
   }
   lines.push('');
 
-  const inconsistent = report.consistency.filter((cell) => cell.consistent === false);
+  const variability = report.variationSummary;
   lines.push(
-    `Repeated-round consistency: ${inconsistent.length === 0 ? 'consistent across all evaluable cells' : `${inconsistent.length} inconsistent cell(s)`}`,
+    `Repeated-round semantic variability: ${variability.totalCells} cell(s); stable=${variability.stable}, accepted-variable=${variability.acceptedVariableCells} (valid-A/AAAA=${variability.validAddressVariation}, order=${variability.orderOnly}, ttl=${variability.ttlOnly}, order+ttl=${variability.orderAndTtlOnly}), blocking=${variability.blockingCells}, inconclusive=${variability.inconclusiveCells}`,
   );
-  for (const cell of inconsistent.slice(0, 12)) {
+  if (
+    variability.cnameChainChange > 0 ||
+    variability.responseCodeChange > 0 ||
+    variability.contentChange > 0 ||
+    variability.malformedAnswer > 0 ||
+    variability.operationalFailure > 0 ||
+    variability.mixedOutcome > 0 ||
+    variability.insufficientData > 0
+  ) {
     lines.push(
-      `  - ${cell.resolverId} ${cell.control} ${cell.recordType}: ${cell.detail}`,
+      `  other classifications: cname-chain=${variability.cnameChainChange}, response-code=${variability.responseCodeChange}, content=${variability.contentChange}, malformed=${variability.malformedAnswer}, operational-failure=${variability.operationalFailure}, mixed-outcome=${variability.mixedOutcome}, insufficient-data=${variability.insufficientData}`,
     );
+  }
+  const acceptedVariable = report.consistency.filter(
+    (cell) =>
+      cell.acceptable === true &&
+      (cell.classification === 'valid_address_variation' ||
+        cell.classification === 'order_only' ||
+        cell.classification === 'ttl_only' ||
+        cell.classification === 'order_and_ttl_only'),
+  );
+  if (acceptedVariable.length > 0) {
+    lines.push('  accepted variability (recorded, not treated as resolver instability):');
+    for (const cell of acceptedVariable.slice(0, 12)) {
+      lines.push(
+        `    - ${cell.resolverId} ${cell.control} ${cell.recordType}: ${cell.classification} — ${cell.detail}`,
+      );
+      lines.push(`      fingerprints: ${formatFingerprints(cell)}`);
+      if (cell.ttlSeconds.length > 0) {
+        lines.push(`      observed TTLs: ${cell.ttlSeconds.join(', ')}`);
+      }
+    }
+    if (acceptedVariable.length > 12) {
+      lines.push(`    ... and ${acceptedVariable.length - 12} more accepted-variable cell(s); see JSON output.`);
+    }
+  }
+  const attentionCells = report.consistency.filter(
+    (cell) => cell.acceptable !== true && cell.classification !== 'insufficient_data',
+  );
+  if (attentionCells.length > 0) {
+    lines.push('  cells requiring interpretation or blocking qualification:');
+    for (const cell of attentionCells.slice(0, 12)) {
+      lines.push(
+        `    - ${cell.resolverId} ${cell.control} ${cell.recordType}: ${cell.classification} (${cell.acceptable === false ? 'blocking' : 'inconclusive'}) — ${cell.detail}`,
+      );
+      lines.push(`      fingerprints: ${formatFingerprints(cell)}`);
+      if (cell.cnameChains.length > 0) {
+        lines.push(`      CNAME chains: ${cell.cnameChains.join(' | ')}`);
+      }
+    }
+    if (attentionCells.length > 12) {
+      lines.push(`    ... and ${attentionCells.length - 12} more cell(s); see JSON output.`);
+    }
   }
   const crossPathDifferences = report.pathComparisons.filter((entry) => entry.consistent === false);
   lines.push(

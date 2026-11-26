@@ -21,10 +21,13 @@ import {
   buildConsistency,
   buildMetrics,
   buildPathComparisons,
+  buildVariationSummary,
   canonicalizeAnswers,
+  canonicalizeCnameChain,
   classifyHealthError,
   DnsHealthTimeoutError,
   isDefinitiveOutcome,
+  normalizeAddressResponse,
 } from './metrics';
 import { buildReadiness, buildRecommendations, qualifyDnsHealth } from './qualification';
 import {
@@ -41,6 +44,7 @@ import {
   DNS_INTEL_RECORD_TYPES,
   DnsHealthUsageError,
   type DiscoveredUpstream,
+  type DnsHealthAnswerMetadata,
   type DnsHealthClock,
   type DnsHealthObservation,
   type DnsHealthOutcome,
@@ -56,6 +60,9 @@ import {
   type DnsIntelRecordType,
   type HostDnsDiscovery,
 } from './types';
+
+/** Best-effort auxiliary CNAME observation; never replaces A/AAAA outcome. */
+const DNS_HEALTH_CNAME_BUDGET_MS = 500;
 
 /** Production clock; tests inject a manual clock. */
 export const systemDnsHealthClock: DnsHealthClock = {
@@ -80,6 +87,9 @@ export const createNativeHealthResolver: DnsHealthResolverFactory = (servers) =>
     resolve6: (name) => resolver.resolve6(name),
     resolveMx: (name) => resolver.resolveMx(name),
     resolveTxt: (name) => resolver.resolveTxt(name),
+    resolve4WithTtl: (name) => resolver.resolve4(name, { ttl: true }),
+    resolve6WithTtl: (name) => resolver.resolve6(name, { ttl: true }),
+    resolveCname: (name) => resolver.resolveCname(name),
     cancel: () => resolver.cancel(),
   };
 };
@@ -161,6 +171,80 @@ function invokeResolver(
   }
 }
 
+/** Uses the TTL-aware contract when available, otherwise the plain contract. */
+function invokeAddressResolver(
+  resolver: DnsHealthResolver,
+  recordType: 'A' | 'AAAA',
+  name: string,
+): Promise<unknown> {
+  if (recordType === 'A') {
+    return resolver.resolve4WithTtl !== undefined
+      ? resolver.resolve4WithTtl(name)
+      : resolver.resolve4(name);
+  }
+  return resolver.resolve6WithTtl !== undefined
+    ? resolver.resolve6WithTtl(name)
+    : resolver.resolve6(name);
+}
+
+interface CnameObservation {
+  readonly chain: readonly string[] | null;
+  readonly status: DnsHealthAnswerMetadata['cnameStatus'];
+  readonly errorCode: string | null;
+  readonly durationMs: number;
+}
+
+/**
+ * CNAME metadata is auxiliary. A failure here is recorded but does not replace
+ * a successful A/AAAA observation; it also cannot hide a primary query failure.
+ */
+async function captureCname(
+  resolver: DnsHealthResolver,
+  name: string,
+  clock: DnsHealthClock,
+  budgetMs: number,
+): Promise<CnameObservation> {
+  if (resolver.resolveCname === undefined) {
+    return { chain: null, status: 'unavailable', errorCode: null, durationMs: 0 };
+  }
+  if (budgetMs <= 0) {
+    return { chain: null, status: 'unavailable', errorCode: 'EDESSCNAMEBUDGET', durationMs: 0 };
+  }
+
+  const started = clock.now();
+  try {
+    const raw = await withQueryTimeout(
+      resolver.resolveCname(name),
+      budgetMs,
+      clock,
+      () => undefined,
+    );
+    const chain = canonicalizeCnameChain(raw);
+    return {
+      chain,
+      status: chain.length > 0 ? 'present' : 'absent',
+      errorCode: null,
+      durationMs: safeDuration(started, clock.now()),
+    };
+  } catch (error) {
+    const classified = classifyHealthError(error);
+    if (classified.outcome === 'nodata' || classified.outcome === 'nxdomain') {
+      return {
+        chain: [],
+        status: 'absent',
+        errorCode: null,
+        durationMs: safeDuration(started, clock.now()),
+      };
+    }
+    return {
+      chain: null,
+      status: 'error',
+      errorCode: classified.errorCode,
+      durationMs: safeDuration(started, clock.now()),
+    };
+  }
+}
+
 function makeQueryRecord(
   job: QueryJob,
   durationMs: number,
@@ -168,6 +252,7 @@ function makeQueryRecord(
   answers: readonly string[],
   errorCode: string | null,
   diagnostic: string | null,
+  answerMetadata: DnsHealthAnswerMetadata | null = null,
 ): DnsHealthQueryRecord {
   return {
     resolverId: job.resolverId,
@@ -185,6 +270,7 @@ function makeQueryRecord(
     errorCode,
     diagnostic,
     answers,
+    answerMetadata,
   };
 }
 
@@ -199,14 +285,64 @@ async function runQueryJob(
   try {
     resolver = resolverFactory(job.servers);
     const raw = await withQueryTimeout(
-      invokeResolver(resolver, job.recordType, job.queryName),
+      job.recordType === 'A' || job.recordType === 'AAAA'
+        ? invokeAddressResolver(resolver, job.recordType, job.queryName)
+        : invokeResolver(resolver, job.recordType, job.queryName),
       queryTimeoutMs,
       clock,
       () => resolver?.cancel(),
     );
+    const primaryDurationMs = safeDuration(started, clock.now());
+
+    if (job.recordType === 'A' || job.recordType === 'AAAA') {
+      const normalized = normalizeAddressResponse(job.recordType, raw);
+      const answers = canonicalizeAnswers(
+        job.recordType,
+        normalized.records.map((record) => record.address),
+      );
+      const remainingBudgetMs = Math.max(0, queryTimeoutMs - primaryDurationMs);
+      const cname = await captureCname(
+        resolver,
+        job.queryName,
+        clock,
+        Math.min(DNS_HEALTH_CNAME_BUDGET_MS, remainingBudgetMs),
+      );
+      const answerMetadata: DnsHealthAnswerMetadata = {
+        rawAnswers: normalized.rawAnswers,
+        ttlSeconds: normalized.ttlSeconds,
+        cnameChain: cname.chain,
+        cnameStatus: cname.status,
+        cnameErrorCode: cname.errorCode,
+        cnameDurationMs: cname.durationMs,
+        malformedAnswers: normalized.malformedAnswers,
+      };
+      if (normalized.malformedAnswers.length > 0) {
+        const sample = normalized.malformedAnswers.slice(0, 3).join(', ');
+        return makeQueryRecord(
+          job,
+          primaryDurationMs,
+          'resolver_error',
+          answers,
+          'EDESSMALFORMEDANSWER',
+          `EDESSMALFORMEDANSWER: ${normalized.malformedAnswers.length} invalid ${job.recordType} answer(s): ${sample}`,
+          answerMetadata,
+        );
+      }
+      const outcome: DnsHealthOutcome = answers.length === 0 ? 'nodata' : 'ok';
+      return makeQueryRecord(
+        job,
+        primaryDurationMs,
+        outcome,
+        answers,
+        null,
+        null,
+        answerMetadata,
+      );
+    }
+
     const answers = canonicalizeAnswers(job.recordType, raw);
     const outcome: DnsHealthOutcome = answers.length === 0 ? 'nodata' : 'ok';
-    return makeQueryRecord(job, safeDuration(started, clock.now()), outcome, answers, null, null);
+    return makeQueryRecord(job, primaryDurationMs, outcome, answers, null, null);
   } catch (error) {
     const classified = classifyHealthError(error);
     return makeQueryRecord(
@@ -596,6 +732,7 @@ export async function runDnsHealthDiagnostic(
 
     const metrics = buildMetrics(queries);
     const consistency = buildConsistency(queries);
+    const variationSummary = buildVariationSummary(consistency);
     const pathComparisons = buildPathComparisons(queries, controls, rounds);
     const qualification = qualifyDnsHealth({
       records: queries,
@@ -620,7 +757,9 @@ export async function runDnsHealthDiagnostic(
       ...discovery.limitations,
       'DnsIntel does not expose an AAAA query; AAAA is covered by OS and direct-upstream paths only.',
       'No cache was flushed. Round 1 is the first observation and later rounds are repeated observations, not guaranteed cold-cache queries.',
-      'Cross-path answer differences may reflect CDN, geo or split-horizon behavior; repeated-round consistency is the qualification signal.',
+      'Cross-path answer differences may reflect CDN, geo or split-horizon behavior; repeated-round semantic consistency is the qualification signal.',
+      'Different valid A/AAAA record sets, record order and TTL values are reported as variability, not automatically as resolver instability; operational failures, malformed address data, contradictory response codes and unexplained CNAME-chain changes still block or make the run inconclusive.',
+      'CNAME capture is best-effort auxiliary evidence for A/AAAA queries only and never replaces the primary query outcome.',
       'This diagnostic is read-only: it writes no SQLite row, synchronizes no source, creates no assessment or campaign, sends no SMTP, starts no HTTP server and changes no host network configuration.',
     ];
 
@@ -639,6 +778,7 @@ export async function runDnsHealthDiagnostic(
       dnsIntelInspections: inspections,
       metrics,
       consistency,
+      variationSummary,
       pathComparisons,
       qualification,
       recommendations,

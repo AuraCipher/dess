@@ -1,9 +1,16 @@
 /**
  * [DESS] dns-health/metrics.ts — classification, canonical answers, latency
- * statistics, per-resolver/path metrics, repeated-round consistency and
+ * statistics, per-resolver/path metrics, repeated-round variability and
  * cross-path comparison. Pure functions; no I/O.
+ *
+ * A/AAAA answers can legitimately rotate because of CDN, round-robin or
+ * geographic load balancing. The diagnostic therefore separates semantic
+ * answer/status changes from non-semantic order/TTL differences and valid
+ * address rotation. Operational failures, malformed data and response-code
+ * changes remain qualification failures.
  */
 
+import { isIP } from 'node:net';
 import type { MxRecord } from 'node:dns';
 
 import {
@@ -14,6 +21,9 @@ import {
   normalizeMxRecords,
 } from '../engine/dns-intel';
 import type {
+  DnsHealthAnswerFingerprint,
+  DnsHealthAnswerMetadata,
+  DnsHealthAnswerVariation,
   DnsHealthConsistencyCell,
   DnsHealthFailureOutcome,
   DnsHealthLatencyStats,
@@ -22,6 +32,7 @@ import type {
   DnsHealthPathComparison,
   DnsHealthQueryRecord,
   DnsHealthRecordType,
+  DnsHealthVariationSummary,
 } from './types';
 
 /** Internal per-query deadline marker. */
@@ -81,6 +92,12 @@ export function isFailureOutcome(outcome: DnsHealthOutcome): outcome is DnsHealt
   return !isDefinitiveOutcome(outcome);
 }
 
+export function expectedAddressFamily(recordType: DnsHealthRecordType): 4 | 6 | null {
+  if (recordType === 'A') return 4;
+  if (recordType === 'AAAA') return 6;
+  return null;
+}
+
 function asStringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
 }
@@ -99,6 +116,103 @@ export function canonicalizeAnswers(recordType: DnsHealthRecordType, raw: unknow
     case 'DMARC':
       return [...new Set(joinTxtRecords(raw as string[][] | undefined).filter((entry) => entry.length > 0))].sort();
   }
+}
+
+export interface NormalizedAddressResponse {
+  readonly records: readonly { readonly address: string; readonly ttlSeconds: number | null }[];
+  readonly rawAnswers: readonly string[];
+  readonly ttlSeconds: readonly (number | null)[];
+  readonly malformedAnswers: readonly string[];
+}
+
+/**
+ * Parses A/AAAA responses from either the plain string contract or the
+ * TTL-aware production contract. Every address is validated against the
+ * expected address family; invalid data is preserved for failure reporting
+ * instead of being silently discarded.
+ */
+export function normalizeAddressResponse(
+  recordType: DnsHealthRecordType,
+  raw: unknown,
+): NormalizedAddressResponse {
+  const family = expectedAddressFamily(recordType);
+  if (family === null) {
+    return { records: [], rawAnswers: [], ttlSeconds: [], malformedAnswers: [] };
+  }
+
+  const entries = Array.isArray(raw) ? raw : [];
+  const records: Array<{ address: string; ttlSeconds: number | null }> = [];
+  const rawAnswers: string[] = [];
+  const ttlSeconds: Array<number | null> = [];
+  const malformedAnswers: string[] = [];
+
+  if (!Array.isArray(raw)) {
+    malformedAnswers.push('<non-array address response>');
+  }
+
+  for (const entry of entries) {
+    let address: string;
+    let ttl: number | null = null;
+    if (typeof entry === 'string') {
+      address = entry;
+    } else if (
+      entry !== null &&
+      typeof entry === 'object' &&
+      typeof (entry as { address?: unknown }).address === 'string'
+    ) {
+      address = (entry as { address: string }).address;
+      const candidateTtl = (entry as { ttl?: unknown }).ttl;
+      ttl = typeof candidateTtl === 'number' && Number.isFinite(candidateTtl) && candidateTtl >= 0
+        ? candidateTtl
+        : null;
+    } else {
+      const rendered = typeof entry === 'string' ? entry : String(entry).slice(0, 120);
+      rawAnswers.push(rendered);
+      ttlSeconds.push(null);
+      malformedAnswers.push(rendered);
+      continue;
+    }
+
+    const normalized = address.trim().toLowerCase();
+    rawAnswers.push(normalized);
+    ttlSeconds.push(ttl);
+    if (isIP(normalized) !== family) {
+      malformedAnswers.push(address);
+      continue;
+    }
+    records.push({ address: normalized, ttlSeconds: ttl });
+  }
+
+  return { records, rawAnswers, ttlSeconds, malformedAnswers };
+}
+
+/** Normalizes a CNAME target list without preserving DNS packet details. */
+export function canonicalizeCnameChain(raw: unknown): string[] {
+  return [
+    ...new Set(
+      asStringArray(raw)
+        .map((entry) => entry.trim().toLowerCase().replace(/\.+$/, ''))
+        .filter((entry) => entry.length > 0),
+    ),
+  ].sort();
+}
+
+/**
+ * Returns malformed/invalid A/AAAA evidence for one observation. This is a
+ * defense-in-depth check: the run classifies malformed address data as a
+ * resolver error, and qualification re-checks constructed records.
+ */
+export function malformedAnswerValues(record: DnsHealthQueryRecord): string[] {
+  const fromMetadata = record.answerMetadata?.malformedAnswers ?? [];
+  if (record.outcome !== 'ok') return [...new Set(fromMetadata)];
+  const family = expectedAddressFamily(record.recordType);
+  if (family === null) return [...new Set(fromMetadata)];
+  const invalid = record.answers.filter((answer) => isIP(answer) !== family);
+  return [...new Set([...fromMetadata, ...invalid])];
+}
+
+export function hasMalformedAnswerData(record: DnsHealthQueryRecord): boolean {
+  return malformedAnswerValues(record).length > 0;
 }
 
 /** Stable signature for a definitive answer (or a failure outcome). */
@@ -273,7 +387,202 @@ export function buildMetrics(records: readonly DnsHealthQueryRecord[]): {
   return { byResolver, byPath, overall };
 }
 
-/** Repeated-round consistency for every resolver/control/record cell. */
+function uniqueSorted(values: readonly string[]): string[] {
+  return [...new Set(values)].sort(compareStrings);
+}
+
+function rawOrderFingerprint(record: DnsHealthQueryRecord): string | null {
+  const metadata = record.answerMetadata;
+  if (metadata === undefined || metadata === null) return null;
+  return metadata.rawAnswers.join('\u0000');
+}
+
+function ttlFingerprint(record: DnsHealthQueryRecord): string | null {
+  const metadata = record.answerMetadata;
+  if (metadata === undefined || metadata === null) return null;
+  const pairs: string[] = [];
+  for (let index = 0; index < metadata.rawAnswers.length; index += 1) {
+    const ttl = metadata.ttlSeconds[index];
+    if (typeof ttl === 'number' && Number.isFinite(ttl)) {
+      pairs.push(`${metadata.rawAnswers[index]}=${ttl}`);
+    }
+  }
+  if (pairs.length === 0) return null;
+  return pairs.sort(compareStrings).join('|');
+}
+
+function cnameSignature(chain: readonly string[]): string {
+  return chain.length === 0 ? '(none)' : chain.join(' > ');
+}
+
+function evaluateCname(definitive: readonly DnsHealthQueryRecord[]): {
+  readonly status: 'stable' | 'changed' | 'unavailable' | 'not_applicable';
+  readonly chains: readonly string[];
+} {
+  if (
+    !definitive.every(
+      (record) => record.recordType === 'A' || record.recordType === 'AAAA',
+    )
+  ) {
+    return { status: 'not_applicable', chains: [] };
+  }
+
+  const chains: string[] = [];
+  let unavailable = false;
+  for (const record of definitive) {
+    const metadata = record.answerMetadata;
+    if (
+      metadata === undefined ||
+      metadata === null ||
+      (metadata.cnameStatus !== 'present' && metadata.cnameStatus !== 'absent')
+    ) {
+      unavailable = true;
+      continue;
+    }
+    chains.push(cnameSignature(metadata.cnameChain ?? []));
+  }
+
+  const uniqueChains = uniqueSorted(chains);
+  if (unavailable) return { status: 'unavailable', chains: uniqueChains };
+  return {
+    status: uniqueChains.length > 1 ? 'changed' : 'stable',
+    chains: uniqueChains,
+  };
+}
+
+function classifyVariation(
+  recordType: DnsHealthRecordType,
+  definitive: readonly DnsHealthQueryRecord[],
+  failures: readonly DnsHealthQueryRecord[],
+  malformed: boolean,
+): {
+  readonly classification: DnsHealthAnswerVariation;
+  readonly acceptable: boolean | null;
+} {
+  if (malformed) return { classification: 'malformed_answer', acceptable: false };
+  if (definitive.length === 0) {
+    return failures.length > 0
+      ? { classification: 'operational_failure', acceptable: false }
+      : { classification: 'insufficient_data', acceptable: null };
+  }
+  if (failures.length > 0) {
+    return { classification: 'mixed_outcome', acceptable: false };
+  }
+  if (definitive.length < 2) {
+    return { classification: 'insufficient_data', acceptable: null };
+  }
+
+  const outcomes = uniqueSorted(definitive.map((record) => record.outcome));
+  if (outcomes.length > 1) {
+    return { classification: 'response_code_change', acceptable: false };
+  }
+
+  const signatures = uniqueSorted(
+    definitive.map((record) => answerSignature(record.outcome, record.answers)),
+  );
+  const cname = evaluateCname(definitive);
+  if (cname.status === 'changed') {
+    return { classification: 'cname_chain_change', acceptable: null };
+  }
+
+  if (signatures.length > 1) {
+    if (recordType === 'A' || recordType === 'AAAA') {
+      return { classification: 'valid_address_variation', acceptable: true };
+    }
+    return { classification: 'content_change', acceptable: false };
+  }
+
+  const orderFingerprints = definitive.map(rawOrderFingerprint);
+  const orderChanged =
+    orderFingerprints.every((value): value is string => value !== null) &&
+    new Set(orderFingerprints).size > 1;
+  const ttlFingerprints = definitive.map(ttlFingerprint);
+  const ttlChanged =
+    ttlFingerprints.every((value): value is string => value !== null) &&
+    new Set(ttlFingerprints).size > 1;
+
+  if (orderChanged && ttlChanged) {
+    return { classification: 'order_and_ttl_only', acceptable: true };
+  }
+  if (orderChanged) return { classification: 'order_only', acceptable: true };
+  if (ttlChanged) return { classification: 'ttl_only', acceptable: true };
+  return { classification: 'stable', acceptable: true };
+}
+
+function detailFor(
+  classification: DnsHealthAnswerVariation,
+  definitive: readonly DnsHealthQueryRecord[],
+  failures: readonly DnsHealthQueryRecord[],
+  signatures: readonly string[],
+  ttls: readonly number[],
+  cname: ReturnType<typeof evaluateCname>,
+  malformed: boolean,
+): string {
+  switch (classification) {
+    case 'stable':
+      return `${definitive.length} definitive observations agree with identical answer sets`;
+    case 'valid_address_variation':
+      return `${signatures.length} distinct valid ${definitive[0].recordType} answer sets across ${definitive.length} definitive observations; address rotation alone is not treated as resolver instability`;
+    case 'order_only':
+      return `${definitive.length} definitive observations have the same answer set in a different record order`;
+    case 'ttl_only':
+      return `${definitive.length} definitive observations have the same answers and order with TTL-only differences (${ttls.length} distinct TTL value(s))`;
+    case 'order_and_ttl_only':
+      return `${definitive.length} definitive observations have the same answer set with record-order and TTL-only differences (${ttls.length} distinct TTL value(s))`;
+    case 'cname_chain_change':
+      return `observed CNAME chains changed across ${definitive.length} definitive observations; operator interpretation is required`;
+    case 'response_code_change':
+      return `response status changed across definitive observations: ${uniqueSorted(definitive.map((record) => record.outcome)).join(', ')}`;
+    case 'content_change':
+      return `${signatures.length} distinct ${definitive[0].recordType} answer sets across ${definitive.length} definitive observations`;
+    case 'malformed_answer':
+      return `malformed or invalid ${definitive[0]?.recordType ?? 'DNS'} answer data was observed`;
+    case 'operational_failure':
+      return `${failures.length} failure(s) and no definitive observation`;
+    case 'mixed_outcome':
+      return `${failures.length} failure(s) mixed with ${definitive.length} definitive observation(s)`;
+    case 'insufficient_data':
+      return definitive.length === 0
+        ? 'no definitive observation is available'
+        : 'fewer than two definitive observations';
+  }
+  return malformed ? 'malformed answer data' : 'answer variability';
+}
+
+function collectTtls(definitive: readonly DnsHealthQueryRecord[]): number[] {
+  const values = new Set<number>();
+  for (const record of definitive) {
+    for (const ttl of record.answerMetadata?.ttlSeconds ?? []) {
+      if (typeof ttl === 'number' && Number.isFinite(ttl)) values.add(ttl);
+    }
+  }
+  return [...values].sort((a, b) => a - b);
+}
+
+function buildFingerprints(
+  definitive: readonly DnsHealthQueryRecord[],
+): DnsHealthAnswerFingerprint[] {
+  const map = new Map<string, { observations: number; rounds: number[] }>();
+  for (const record of definitive) {
+    const signature = answerSignature(record.outcome, record.answers);
+    const entry = map.get(signature);
+    if (entry === undefined) {
+      map.set(signature, { observations: 1, rounds: [record.round] });
+    } else {
+      entry.observations += 1;
+      entry.rounds.push(record.round);
+    }
+  }
+  return [...map.entries()]
+    .map(([signature, entry]) => ({
+      signature,
+      observations: entry.observations,
+      rounds: [...new Set(entry.rounds)].sort((a, b) => a - b),
+    }))
+    .sort((a, b) => compareStrings(a.signature, b.signature));
+}
+
+/** Repeated-round health classification for every resolver/control/record cell. */
 export function buildConsistency(records: readonly DnsHealthQueryRecord[]): DnsHealthConsistencyCell[] {
   const groups = new Map<string, DnsHealthQueryRecord[]>();
   for (const record of records) {
@@ -287,23 +596,42 @@ export function buildConsistency(records: readonly DnsHealthQueryRecord[]): DnsH
   for (const group of groups.values()) {
     const first = group[0];
     const definitive = group.filter((record) => isDefinitiveOutcome(record.outcome));
-    const signatures = [
-      ...new Set(definitive.map((record) => answerSignature(record.outcome, record.answers))),
-    ].sort(compareStrings);
-    const consistent = definitive.length < 2 ? null : signatures.length === 1;
+    const failures = group.filter((record) => !isDefinitiveOutcome(record.outcome));
+    const signatures = uniqueSorted(
+      definitive.map((record) => answerSignature(record.outcome, record.answers)),
+    );
+    const malformed = group.some((record) => hasMalformedAnswerData(record));
+    const classification = classifyVariation(first.recordType, definitive, failures, malformed);
+    const ttls = collectTtls(definitive);
+    const cname = evaluateCname(definitive);
+    const outcomes = uniqueSorted(definitive.map((record) => record.outcome));
+
     cells.push({
       resolverId: first.resolverId,
       control: first.control,
       recordType: first.recordType,
       roundsWithDefinitive: definitive.length,
+      roundsWithFailure: failures.length,
       signatures,
-      consistent,
-      detail:
+      consistent:
         definitive.length < 2
-          ? 'fewer than two definitive observations'
-          : consistent === true
-            ? `${definitive.length} definitive observations agree`
-            : `${signatures.length} distinct answers across ${definitive.length} definitive observations`,
+          ? null
+          : outcomes.length === 1 && signatures.length === 1 && !malformed,
+      classification: classification.classification,
+      acceptable: classification.acceptable,
+      observedFingerprints: buildFingerprints(definitive),
+      ttlSeconds: ttls,
+      cnameChains: cname.chains,
+      cnameStatus: cname.status,
+      detail: detailFor(
+        classification.classification,
+        definitive,
+        failures,
+        signatures,
+        ttls,
+        cname,
+        malformed,
+      ),
     });
   }
 
@@ -313,6 +641,39 @@ export function buildConsistency(records: readonly DnsHealthQueryRecord[]): DnsH
       compareStrings(a.control, b.control) ||
       compareStrings(a.recordType, b.recordType),
   );
+}
+
+/** Deterministic counts of each repeated-round classification. */
+export function buildVariationSummary(
+  consistency: readonly DnsHealthConsistencyCell[],
+): DnsHealthVariationSummary {
+  const count = (classification: DnsHealthAnswerVariation): number =>
+    consistency.filter((cell) => cell.classification === classification).length;
+  return {
+    totalCells: consistency.length,
+    stable: count('stable'),
+    validAddressVariation: count('valid_address_variation'),
+    orderOnly: count('order_only'),
+    ttlOnly: count('ttl_only'),
+    orderAndTtlOnly: count('order_and_ttl_only'),
+    cnameChainChange: count('cname_chain_change'),
+    responseCodeChange: count('response_code_change'),
+    contentChange: count('content_change'),
+    malformedAnswer: count('malformed_answer'),
+    operationalFailure: count('operational_failure'),
+    mixedOutcome: count('mixed_outcome'),
+    insufficientData: count('insufficient_data'),
+    acceptedVariableCells: consistency.filter(
+      (cell) =>
+        cell.acceptable === true &&
+        (cell.classification === 'valid_address_variation' ||
+          cell.classification === 'order_only' ||
+          cell.classification === 'ttl_only' ||
+          cell.classification === 'order_and_ttl_only'),
+    ).length,
+    blockingCells: consistency.filter((cell) => cell.acceptable === false).length,
+    inconclusiveCells: consistency.filter((cell) => cell.acceptable === null).length,
+  };
 }
 
 /** Comparable signature for TXT/DMARC presence across DnsIntel and raw paths. */
@@ -334,8 +695,8 @@ export function comparisonSignature(record: DnsHealthQueryRecord): string {
 
 /**
  * Cross-path comparison. This is informational: different A/AAAA sets can be
- * legitimate CDN/geo/split-horizon behavior. Repeated-round consistency is
- * the qualification signal; failures are counted separately.
+ * legitimate CDN/geo/split-horizon behavior. Repeated-round variability is the
+ * qualification signal; failures are counted separately.
  */
 export function buildPathComparisons(
   records: readonly DnsHealthQueryRecord[],

@@ -146,20 +146,43 @@ export function qualifyDnsHealth(input: DnsHealthQualificationInput): DnsHealthQ
         : `repeated failures: ${repeatedResolvers.join(', ')}`,
   });
 
-  const inconsistentCells = consistency.filter((cell) => cell.consistent === false);
+  const blockingCells = consistency.filter((cell) => cell.acceptable === false);
+  const ambiguousCells = consistency.filter(
+    (cell) => cell.acceptable === null && cell.classification === 'cname_chain_change',
+  );
+  const acceptedVariableCells = consistency.filter(
+    (cell) =>
+      cell.acceptable === true &&
+      (cell.classification === 'valid_address_variation' ||
+        cell.classification === 'order_only' ||
+        cell.classification === 'ttl_only' ||
+        cell.classification === 'order_and_ttl_only'),
+  );
+  const consistencyMet: boolean | null =
+    rounds < 2 ? null : blockingCells.length > 0 ? false : ambiguousCells.length > 0 ? null : true;
+  const blockingSample = blockingCells
+    .slice(0, 5)
+    .map((cell) => `${cell.resolverId}/${cell.control}/${cell.recordType} (${cell.classification})`)
+    .join(', ');
+  const ambiguousSample = ambiguousCells
+    .slice(0, 5)
+    .map((cell) => `${cell.resolverId}/${cell.control}/${cell.recordType}`)
+    .join(', ');
   conditions.push({
     id: 'consistent_repeated_answers',
-    description: 'definitive DNS answers remain consistent across repeated rounds',
-    met: rounds < 2 ? null : inconsistentCells.length === 0,
+    description:
+      'definitive DNS answers remain stable or vary only in legitimate address rotation, record order or TTLs',
+    met: consistencyMet,
     detail:
       rounds < 2
         ? 'fewer than two rounds were requested, so repeated-round consistency cannot be established'
-        : inconsistentCells.length === 0
-          ? 'all repeated-round cells with at least two definitive observations agree'
-          : `${inconsistentCells.length} cells changed across rounds: ${inconsistentCells
-              .slice(0, 5)
-              .map((cell) => `${cell.resolverId}/${cell.control}/${cell.recordType}`)
-              .join(', ')}`,
+        : blockingCells.length > 0
+          ? `${blockingCells.length} cell(s) changed in a way not explained by valid address rotation, record order or TTL: ${blockingSample}`
+          : ambiguousCells.length > 0
+            ? `${ambiguousCells.length} cell(s) changed their CNAME chain, so legitimate variation cannot be distinguished: ${ambiguousSample}`
+            : acceptedVariableCells.length > 0
+              ? `no blocking change; ${acceptedVariableCells.length} cell(s) varied only in valid address rotation, record order or TTL values`
+              : 'all repeated-round cells with at least two definitive observations agree',
   });
 
   const expectedInspections = controls.length * rounds;
@@ -330,17 +353,36 @@ export function buildRecommendations(input: DnsHealthRecommendationInput): DnsHe
     });
   }
 
-  const inconsistent = consistency.filter((cell) => cell.consistent === false);
-  if (inconsistent.length > 0) {
+  const blocking = consistency.filter((cell) => cell.acceptable === false);
+  if (blocking.length > 0) {
     recommendations.push({
       code: 'INCONSISTENT_DNS_ANSWERS',
       severity: 'high',
-      title: 'Repeated DNS answers changed across rounds',
-      message: `${inconsistent.length} resolver/control/record cells returned more than one definitive answer.`,
+      title: 'Repeated DNS answers changed in a way that is not legitimate variability',
+      message: `${blocking.length} resolver/control/record cell(s) returned contradictory response codes, malformed address data, mixed failures or non-address content changes across rounds.`,
       steps: [
-        'Inspect whether the affected names use split-horizon DNS, short TTLs, geo/CDN answers or a misbehaving cache.',
-        'Repeat the diagnostic to distinguish a stable multi-answer policy from intermittent behavior.',
+        'Inspect the per-cell classification and observed fingerprints; valid A/AAAA rotation, record order and TTL changes are already separated from failures.',
+        'Check whether the affected names use split-horizon DNS, short TTLs, a misbehaving cache or an unstable upstream.',
+        'Repeat the diagnostic to confirm the blocking pattern persists.',
         'Do not force a single answer or flush system caches without explicit operator approval.',
+      ],
+      manualApprovalRequired: true,
+    });
+  }
+
+  const cnameChanged = consistency.filter(
+    (cell) => cell.acceptable === null && cell.classification === 'cname_chain_change',
+  );
+  if (cnameChanged.length > 0) {
+    recommendations.push({
+      code: 'CNAME_CHAIN_CHANGED',
+      severity: 'medium',
+      title: 'CNAME chains changed across repeated rounds',
+      message: `${cnameChanged.length} A/AAAA cell(s) observed different CNAME chains; the diagnostic cannot distinguish legitimate CDN routing from an unstable delegation.`,
+      steps: [
+        'Review the observed CNAME chains and TTLs for the affected names in the JSON report.',
+        'Compare against the authoritative zone or an independent resolver before drawing a conclusion.',
+        'Do not edit DNS records or flush caches automatically; repeat the diagnostic after operator review.',
       ],
       manualApprovalRequired: true,
     });
