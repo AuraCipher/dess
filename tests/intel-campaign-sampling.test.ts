@@ -1,9 +1,11 @@
 /**
- * [DESS] deterministic distributed campaign sampler tests (Phase 6K).
+ * [DESS] deterministic distributed campaign sampler tests (Phase 6K; audited
+ * and hardened in Phase 6L.2).
  *
- * Pure/offline: no DNS, no database, no source mutation. The sampler is a
- * readiness artifact for a future 100-domain campaign and is not wired into
- * campaign creation in this phase.
+ * Pure/offline: no DNS, no database, no source mutation. The sampler is the
+ * selection primitive for a future 100-domain pilot; Phase 6L.2 adds order
+ * independence, canonicality rejection, explicit matched/unmatched exclusions
+ * and seed ambiguity checks. No real sample is generated here.
  */
 import { describe, expect, it } from 'vitest';
 
@@ -150,5 +152,91 @@ describe('Deterministic distributed sampler', () => {
       () => selectDistributedSample([{ canonicalHostname: '' }], { seed: 'x', limit: 1 }),
       'INVALID_CANDIDATE',
     );
+  });
+
+  it('is independent of candidate input order', () => {
+    const source = population(400);
+    const options = { seed: 'order-independence', limit: 40 } as const;
+    const baseline = selectDistributedSample(source, options);
+    const variants = [
+      [...source].reverse(),
+      [...source.slice(157), ...source.slice(0, 157)],
+      [...source].sort((a, b) => (a.canonicalHostname < b.canonicalHostname ? 1 : -1)),
+    ];
+
+    for (const variant of variants) {
+      const result = selectDistributedSample(variant, options);
+      expect(hostnames(result.candidates)).toEqual(hostnames(baseline.candidates));
+      expect(result.fingerprint).toBe(baseline.fingerprint);
+      expect(result.populationFingerprint).toBe(baseline.populationFingerprint);
+      expect(result.matchedExclusions).toEqual(baseline.matchedExclusions);
+    }
+  });
+
+  it('requires canonical hostnames instead of silently repairing them', () => {
+    for (const hostname of ['Example.COM', ' example.com ', 'bücher.example']) {
+      expectUsageCode(
+        () => selectDistributedSample([{ canonicalHostname: hostname }], { seed: 'x', limit: 1 }),
+        'NON_CANONICAL_CANDIDATE',
+      );
+    }
+    for (const hostname of ['example.com.', 'bad..example', '-bad.example', '192.0.2.1', 'localhost']) {
+      expectUsageCode(
+        () => selectDistributedSample([{ canonicalHostname: hostname }], { seed: 'x', limit: 1 }),
+        'INVALID_CANDIDATE',
+      );
+    }
+  });
+
+  it('reports matched and unmatched exclusions separately', () => {
+    const result = selectDistributedSample(population(10), {
+      seed: 'exclusion-reporting',
+      limit: 3,
+      excludeHostnames: ['n000.example', 'missing.example', 'n000.example'],
+    });
+
+    expect(result.eligibleCount).toBe(9);
+    expect(result.excludedCount).toBe(1);
+    expect(result.matchedExclusions).toEqual(['n000.example']);
+    expect(result.unmatchedExclusions).toEqual(['missing.example']);
+    expect(result.unmatchedExclusionCount).toBe(1);
+    expect(hostnames(result.candidates)).not.toContain('n000.example');
+  });
+
+  it('rejects non-canonical exclusions', () => {
+    expectUsageCode(
+      () =>
+        selectDistributedSample(population(3), {
+          seed: 'x',
+          limit: 1,
+          excludeHostnames: ['N000.example'],
+        }),
+      'NON_CANONICAL_EXCLUSION',
+    );
+  });
+
+  it('rejects seeds that would make the hashed input ambiguous', () => {
+    for (const seed of ['a\u0000b', 'line\nbreak', 'tab\tseed', 'lone\uD800surrogate', 'x'.repeat(257)]) {
+      expectUsageCode(
+        () => selectDistributedSample(population(3), { seed, limit: 1 }),
+        'INVALID_SAMPLE_SEED',
+      );
+    }
+    const printable = selectDistributedSample(population(3), { seed: 'phase 6l.2 pilot', limit: 1 });
+    expect(printable.seed).toBe('phase 6l.2 pilot');
+  });
+
+  it('keeps root-domain and exact-host entries as separate subjects', () => {
+    const source: Candidate[] = [
+      { canonicalHostname: 'example.com', marker: 1 },
+      { canonicalHostname: 'mail.example.com', marker: 2 },
+      { canonicalHostname: 'other.example.net', marker: 3 },
+    ];
+    const result = selectDistributedSample(source, { seed: 'kinds', limit: 3 });
+    expect(hostnames(result.candidates)).toEqual([
+      'example.com',
+      'mail.example.com',
+      'other.example.net',
+    ]);
   });
 });
