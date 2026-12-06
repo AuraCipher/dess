@@ -849,7 +849,7 @@
     "skipped": 0
   },
   "definitiveAbsenceVsInfrastructure": {
-    "note": "Reassessment success is infrastructure evidence only: a valid MX proves mail infrastructure is currently published. It does not prove the domain is disposable, abandoned, or safe to block. No classification, enforcement or restriction was created.",
+    "note": "Reassessment success is infrastructure evidence only: a valid MX proves mail infrastructure is currently published, including the degraded item 000webmail.dyndns1.de. It does not prove the domain is disposable, abandoned, or safe to block. No classification, enforcement or restriction was created.",
     "definitiveValidMxObserved": [
       "000-webmail.myhome-server.de",
       "000000000000000000.dynv6.net",
@@ -859,6 +859,7 @@
       "000webmail.dyn.ddnss.de",
       "000webmail.dyn.home-webserver.de",
       "000webmail.dyndns.ddnss.de",
+      "000webmail.dyndns1.de",
       "000webmail.home-webserver.de"
     ],
     "infrastructureFailuresRemaining": [
@@ -868,6 +869,17 @@
           "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de)"
         ]
       }
+    ],
+    "dnsOkObserved": [
+      "000-webmail.myhome-server.de",
+      "000000000000000000.dynv6.net",
+      "000webmail.ddnss.de",
+      "000webmail.ddnss.org",
+      "000webmail.dyn-ip24.de",
+      "000webmail.dyn.ddnss.de",
+      "000webmail.dyn.home-webserver.de",
+      "000webmail.dyndns.ddnss.de",
+      "000webmail.home-webserver.de"
     ]
   }
 }

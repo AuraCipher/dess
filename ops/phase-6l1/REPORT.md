@@ -84,9 +84,10 @@ existing assessment engine (see §5).
 
 Every new observation has `MAIL_INFRASTRUCTURE_PRESENT`; item 9 additionally has
 `PARTIALLY_OBSERVED`. All ten MX answers are `email.chatgpt.org.uk`, resolving to
-`158.101.127.66` (ASN 31898, Oracle Corporation). The apex provider domains use a
-different MX (`mail.mc-p.de`), so the subdomain answers are not a local resolver
-artifact; a read-only sample was also corroborated through `8.8.8.8`.
+`158.101.127.66` (ASN 31898, Oracle Corporation). The sampled apex domains
+`myhome-server.de` and `ddnss.de` use a different MX (`mail.mc-p.de`), so the
+subdomain answers are not a local resolver artifact; a read-only sample was also
+corroborated through `8.8.8.8`.
 
 **Caveat:** the identical MX target across all ten hostnames is unusual and may
 reflect wildcard/parking-style DNS configured by the current zone controller.
@@ -192,7 +193,8 @@ append-only assessments were committed.
 | Commit | Purpose |
 |---|---|
 | `93bf662` | `chore(phase-6l1): freeze unavailable-DNS reassessment manifest` — manifest, frozen input, preflight preview |
-| results/documentation commit (this commit) | `docs(phase-6l1): record reassessment outcomes and recovery statistics` — results, execution record, report, decision record |
+| `af67d2e` | `docs(phase-6l1): record reassessment outcomes and recovery statistics` — results, execution record, report, decision record |
+| correction commit (this commit) | `docs(phase-6l1): correct MX summary and apex corroboration wording` — includes the degraded item's valid MX in the definitive-MX list and narrows the apex-domain statement to the sampled domains |
 
 No fetch, push, merge, rebase, amend, branch switch or remote-configuration
 change occurred. All commits are local to `main`.
