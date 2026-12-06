@@ -1,0 +1,250 @@
+{
+  "phase": "6L.2",
+  "auditVersion": "dess-phase6l2-sourcec-audit-v1",
+  "generatedAt": "2026-12-06T09:07:21.723Z",
+  "database": {
+    "path": "/home/hasan/flux/dess/src/core/data/dess.sqlite",
+    "sha256": "fa3584f07570e98bf64e70a99d90e0b5737185cd0045ae893ed38233997810ef",
+    "bytes": 4608000,
+    "integrityCheck": [
+      {
+        "integrity_check": "ok"
+      }
+    ],
+    "foreignKeyViolations": [],
+    "tableCount": 16,
+    "tables": [
+      "allowed_domains",
+      "assessment_campaign_items",
+      "assessment_campaigns",
+      "blocked_domains",
+      "blocked_mx_hosts",
+      "blocked_mx_ips",
+      "domain_assessments",
+      "domain_intelligence",
+      "intelligence_source_syncs",
+      "intelligence_sources",
+      "source_domain_evidence",
+      "source_snapshots",
+      "temporary_restrictions",
+      "velocity_domain_observations",
+      "velocity_mxip_observations",
+      "verification_logs"
+    ],
+    "indexCount": 23
+  },
+  "source": {
+    "sourceId": "DESS-SRC-003",
+    "qualification": "SUPPORTING_ONLY",
+    "role": "SUPPORTING_ONLY_FEED",
+    "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+    "enforcementEligibility": "INELIGIBLE",
+    "lineage": "POTENTIAL_CORRELATION (with DESS-SRC-002)"
+  },
+  "snapshots": [
+    {
+      "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+      "retrievedAt": 1795599199795,
+      "validationState": "validated",
+      "activated": true,
+      "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+      "artifactBytes": 151733,
+      "parsedCount": 10455,
+      "acceptedCount": 10455,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "parserVersion": "sourcec-conf/1",
+      "importerVersion": "dess-intel-import/1"
+    }
+  ],
+  "activeSnapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+  "currentView": {
+    "rows": 10455,
+    "historicalRows": 10455,
+    "kinds": {
+      "root_domain": 9456,
+      "exact_host": 999
+    },
+    "lineage": {
+      "POTENTIAL_CORRELATION": 10455
+    },
+    "distinctHostnames": 10455,
+    "distinctRegistrableDomains": 9519
+  },
+  "integrity": {
+    "duplicateHostnameGroups": 0,
+    "duplicateRows": 0,
+    "invalidRows": 0,
+    "nonCanonicalRows": 0,
+    "metadataMismatchRows": 0,
+    "scopeConflicts": 0,
+    "samples": {
+      "duplicates": [],
+      "invalid": [],
+      "nonCanonical": [],
+      "metadataMismatch": [],
+      "scopeConflicts": []
+    }
+  },
+  "overlap": {
+    "assessed": {
+      "totalAssessmentRows": 35,
+      "distinctAssessedHostnames": 25,
+      "inCurrentPool": 25,
+      "inCurrentPoolKinds": {
+        "root_domain": 13,
+        "exact_host": 12
+      },
+      "hostnames": [
+        "0-mail.com",
+        "0-mailer.dynv6.net",
+        "000-webmail.myhome-server.de",
+        "000000000000000.theworkpc.com",
+        "000000000000000000.dynv6.net",
+        "000webmail.ddnss.de",
+        "000webmail.ddnss.org",
+        "000webmail.dyn-ip24.de",
+        "000webmail.dyn.ddnss.de",
+        "000webmail.dyn.home-webserver.de",
+        "000webmail.dyndns.ddnss.de",
+        "000webmail.dyndns1.de",
+        "000webmail.home-webserver.de",
+        "00jac.com",
+        "01022.hk",
+        "010530.xyz",
+        "01130.hk",
+        "020307.xyz",
+        "027168.com",
+        "045692.xyz",
+        "062e.com",
+        "0815.ru",
+        "0815.su",
+        "0845.ru",
+        "092088.xyz"
+      ]
+    },
+    "campaigns": [
+      {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "origin": "SOURCE_SNAPSHOT",
+        "selectedCount": 25,
+        "itemCount": 25,
+        "inCurrentPool": 25,
+        "inCurrentPoolKinds": {
+          "root_domain": 13,
+          "exact_host": 12
+        }
+      },
+      {
+        "campaignId": "campaign-20261206084024284-2d1b188462d3",
+        "origin": "OPERATOR_INPUT",
+        "selectedCount": 10,
+        "itemCount": 10,
+        "inCurrentPool": 10,
+        "inCurrentPoolKinds": {
+          "exact_host": 10
+        }
+      }
+    ]
+  },
+  "composition": {
+    "exactHostRegistrableClusters": 63,
+    "exactClusterDistribution": {
+      "singletons": 22,
+      "twoToNine": 20,
+      "tenToNinetyNine": 20,
+      "hundredPlus": 1
+    },
+    "topExactClusters": [
+      [
+        "dynv6.net",
+        338
+      ],
+      [
+        "fr.nf",
+        77
+      ],
+      [
+        "eu.cc",
+        72
+      ],
+      [
+        "cc.cd",
+        42
+      ],
+      [
+        "pp.ua",
+        29
+      ],
+      [
+        "ccwu.cc",
+        27
+      ],
+      [
+        "loseyourip.com",
+        25
+      ],
+      [
+        "ooguy.com",
+        25
+      ],
+      [
+        "mywire.org",
+        24
+      ],
+      [
+        "camdvr.org",
+        23
+      ],
+      [
+        "dpdns.org",
+        23
+      ],
+      [
+        "ddnsfree.com",
+        21
+      ]
+    ],
+    "rootDomainsWithExactChildren": 0,
+    "exactRegistrableDomainsWithoutRootEntry": 63
+  },
+  "eligibility": {
+    "scopeAll": 10430,
+    "scopeRootDomain": 9443,
+    "scopeExactHost": 987,
+    "previouslyAssessedExcluded": 25
+  },
+  "freshness": {
+    "ageMs": 948841928,
+    "ageHours": 263.57,
+    "defaultWindowHours": 72,
+    "state": "STALE"
+  },
+  "assessmentState": {
+    "assessmentRows": 35,
+    "successfulRows": 35,
+    "classificationStates": [
+      {
+        "classification_state": "NOT_CLASSIFIED",
+        "n": 35
+      }
+    ],
+    "lineageStates": [
+      {
+        "lineage_state": "POTENTIAL_CORRELATION",
+        "n": 25
+      },
+      {
+        "lineage_state": "UNKNOWN",
+        "n": 10
+      }
+    ]
+  },
+  "nonCandidateTableCounts": {
+    "blocked_domains": 0,
+    "allowed_domains": 0,
+    "temporary_restrictions": 0,
+    "verification_logs": 0,
+    "velocity_domain_observations": 0
+  }
+}
