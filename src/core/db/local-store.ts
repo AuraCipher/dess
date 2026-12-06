@@ -4903,6 +4903,18 @@ export class LocalStore {
     };
   }
 
+  /**
+   * Phase 6L.2 read-only projection: every distinct hostname with at least
+   * one persisted assessment attempt (successful or failed), sorted. Used by
+   * sample planning to exclude previously assessed subjects without reading
+   * or rewriting any assessment row.
+   */
+  public listAssessedHostnames(): string[] {
+    this.assertOpen();
+    const rows = this.stmtListAssessedHostnames.all() as { canonical_hostname: string }[];
+    return rows.map((row) => row.canonical_hostname);
+  }
+
   /* ------------------------------------------------------------------ */
   /* Phase 6I: resumable assessment campaigns (§8.25)                    */
   /* ------------------------------------------------------------------ */
