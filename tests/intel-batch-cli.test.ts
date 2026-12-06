@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   LocalStore,
@@ -25,6 +25,7 @@ import type { DnsInspectionResult } from '../src/core/engine/dns-intel';
 import { OPERATOR_INPUT_ORIGIN } from '../src/core/operator-input/types';
 import { SOURCEC_SOURCE_ID } from '../src/core/sync/source-registry';
 import type { VerificationDnsInspector } from '../src/core/verify/types';
+import { MAX_SAMPLE_SIZE } from '../src/core/verify/batch/sample-plan';
 import {
   parseBatchCliArgs,
   runBatchCli,
@@ -806,5 +807,306 @@ describe('Phase 6I.4 — resume, retry and interruption', () => {
       verify.close();
     }
     expect(countRows(dbPath(), 'domain_assessments')).toBe(3);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* E. Opt-in auditable sample plan (Phase 6L.2, preview only)          */
+/* ------------------------------------------------------------------ */
+
+function dbFileSha256(): string {
+  return createHash('sha256').update(readFileSync(dbPath())).digest('hex');
+}
+
+function activateVariedSourceC(store: LocalStore): void {
+  const entries = [
+    { canonicalHostname: 'alpha-sample.test', registrableDomain: 'alpha-sample.test', entryKind: 'root_domain' as const },
+    { canonicalHostname: 'beta-sample.test', registrableDomain: 'beta-sample.test', entryKind: 'root_domain' as const },
+    { canonicalHostname: 'gamma-sample.test', registrableDomain: 'gamma-sample.test', entryKind: 'root_domain' as const },
+    { canonicalHostname: 'assessed-sample.test', registrableDomain: 'assessed-sample.test', entryKind: 'root_domain' as const },
+    { canonicalHostname: 'sub.alpha-sample.test', registrableDomain: 'alpha-sample.test', entryKind: 'exact_host' as const },
+    { canonicalHostname: 'sub.beta-sample.test', registrableDomain: 'beta-sample.test', entryKind: 'exact_host' as const },
+  ];
+  store.activateSourceSnapshot({
+    snapshotId: SNAPSHOT,
+    sourceId: SOURCEC_SOURCE_ID,
+    retrievedAt: NOW,
+    artifactSha256: 'c'.repeat(64),
+    artifactBytes: 1000,
+    parsedCount: entries.length,
+    acceptedCount: entries.length,
+    rejectedCount: 0,
+    duplicateCount: 0,
+    sourceGeneratedAt: null,
+    parserVersion: 'fixture/1',
+    importerVersion: 'fixture/1',
+    entries: entries.map((entry) => ({
+      ...entry,
+      sourceFirstSeen: null,
+      sourceLastSeen: null,
+      providers: null,
+    })),
+    observedAt: NOW,
+    lineageState: 'UNKNOWN',
+  });
+}
+
+describe('Phase 6L.2 — opt-in sample-plan CLI', () => {
+  it('parses the sample flags without changing the default campaign CLI', () => {
+    expect(parseBatchCliArgs([]).sample).toBeNull();
+    expect(
+      parseBatchCliArgs(['--sample-size', '100', '--sample-seed', 'pilot-seed']),
+    ).toMatchObject({
+      ok: true,
+      sourceSpec: 'sourcec',
+      sourceIds: [SOURCEC_SOURCE_ID],
+      execute: false,
+      dryRun: true,
+      sample: { size: 100, seed: 'pilot-seed', scope: 'all' },
+    });
+    expect(
+      parseBatchCliArgs([
+        '--sample-size',
+        String(MAX_SAMPLE_SIZE),
+        '--sample-seed',
+        'pilot-seed',
+        '--sample-scope',
+        'exact',
+        '--source',
+        'all',
+      ]),
+    ).toMatchObject({
+      ok: true,
+      sourceIds: ['DESS-SRC-002', 'DESS-SRC-003'],
+      sample: { size: MAX_SAMPLE_SIZE, seed: 'pilot-seed', scope: 'exact_host' },
+    });
+    expect(
+      parseBatchCliArgs(['--sample-size', '10', '--sample-seed', 's', '--sample-scope', 'root']),
+    ).toMatchObject({ ok: true, sample: { scope: 'root_domain' } });
+  });
+
+  it('rejects incomplete, conflicting or executing sample requests', () => {
+    const cases: Array<{ argv: string[]; usage: RegExp }> = [
+      { argv: ['--sample-seed', 's'], usage: /--sample-size is required/ },
+      { argv: ['--sample-size', '10'], usage: /--sample-seed is required/ },
+      { argv: ['--sample-size', '0', '--sample-seed', 's'], usage: /positive integer/ },
+      { argv: ['--sample-size', 'abc', '--sample-seed', 's'], usage: /positive integer/ },
+      { argv: ['--sample-size', String(MAX_SAMPLE_SIZE + 1), '--sample-seed', 's'], usage: /must not exceed/ },
+      { argv: ['--sample-size', '10', '--sample-seed', '  '], usage: /--sample-seed/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--sample-scope', 'wildcard'], usage: /unknown sample scope/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--execute'], usage: /preview-only/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--resume', 'campaign-1'], usage: /--resume/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--status', 'campaign-1'], usage: /--status/ },
+      {
+        argv: ['--sample-size', '10', '--sample-seed', 's', '--resume', 'campaign-1', '--retry-failed'],
+        usage: /--retry-failed/,
+      },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--force-reassess'], usage: /--force-reassess/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--input-file', 'list.txt'], usage: /--input-file/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--limit', '5'], usage: /--sample-size/ },
+      { argv: ['--sample-size', '10', '--sample-seed', 's', '--all'], usage: /--sample-size/ },
+    ];
+
+    for (const { argv, usage } of cases) {
+      const parsed = parseBatchCliArgs(argv);
+      expect(parsed.ok).toBe(false);
+      expect(parsed.usage).toMatch(usage);
+    }
+  });
+
+  it('previews a deterministic eligible sample without writing or creating a campaign', async () => {
+    const store = makeStore();
+    try {
+      activateVariedSourceC(store);
+      store.recordDomainAssessment(
+        assessmentFor('assessed-sample.test', 'assessed-before-plan', NOW - DAY),
+      );
+    } finally {
+      store.close();
+    }
+    const evidenceBefore = countRows(dbPath(), 'source_domain_evidence');
+    const assessmentsBefore = countRows(dbPath(), 'domain_assessments');
+    const fileBefore = dbFileSha256();
+
+    const captured = captureIo();
+    const code = await runBatchCli(
+      [
+        '--db',
+        dbPath(),
+        '--sample-size',
+        '3',
+        '--sample-seed',
+        'pilot-preview',
+        '--json',
+      ],
+      { io: captured.io, clock: () => NOW },
+    );
+
+    expect(code).toBe(0);
+    const payload = jsonOutput(captured) as {
+      mode: string;
+      execute: boolean;
+      campaignId: string | null;
+      error: string | null;
+      manifest: {
+        manifestVersion: string;
+        eligibilityPolicy: string;
+        seed: string;
+        scope: string;
+        requestedSize: number;
+        selectedCount: number;
+        shortfallCount: number;
+        truncatedCount: number;
+        eligibility: { eligibleCandidates: number; excludedRows: number; excludedByReason: Record<string, number> };
+        fingerprints: Record<string, string>;
+        selected: Array<{ canonicalHostname: string; entryKind: string; sourceSnapshotIds: string[] }>;
+        sources: Array<{ sourceId: string; role: string; freshnessState: string; snapshot: { snapshotId: string; artifactSha256: string } | null }>;
+        policyNotes: string[];
+      };
+    };
+
+    expect(payload).toMatchObject({
+      mode: 'sample-preview',
+      execute: false,
+      campaignId: null,
+      error: null,
+    });
+    const manifest = payload.manifest;
+    expect(manifest.manifestVersion).toBe('dess-sample-plan-v1');
+    expect(manifest.eligibilityPolicy).toBe('dess-sample-eligibility-v1');
+    expect(manifest.seed).toBe('pilot-preview');
+    expect(manifest.scope).toBe('all');
+    expect(manifest.requestedSize).toBe(3);
+    expect(manifest.selectedCount).toBe(3);
+    expect(manifest.shortfallCount).toBe(0);
+    expect(manifest.truncatedCount).toBe(2);
+    expect(manifest.eligibility.eligibleCandidates).toBe(5);
+    expect(manifest.eligibility.excludedByReason.PREVIOUSLY_ASSESSED).toBe(1);
+    expect(manifest.selected.map((candidate) => candidate.canonicalHostname)).not.toContain(
+      'assessed-sample.test',
+    );
+    for (const candidate of manifest.selected) {
+      expect(candidate.sourceSnapshotIds).toEqual([SNAPSHOT]);
+    }
+    for (const value of Object.values(manifest.fingerprints)) {
+      expect(value).toMatch(/^[0-9a-f]{64}$/);
+    }
+    expect(manifest.sources[0]).toMatchObject({
+      sourceId: SOURCEC_SOURCE_ID,
+      role: 'SUPPORTING_ONLY_FEED',
+      freshnessState: 'FRESH',
+      snapshot: { snapshotId: SNAPSHOT, artifactSha256: 'c'.repeat(64) },
+    });
+    expect(manifest.policyNotes.join(' ')).toContain('SUPPORTING_ONLY');
+
+    expect(countRows(dbPath(), 'source_domain_evidence')).toBe(evidenceBefore);
+    expect(countRows(dbPath(), 'domain_assessments')).toBe(assessmentsBefore);
+    expect(countRows(dbPath(), 'assessment_campaigns')).toBe(0);
+    expect(countRows(dbPath(), 'assessment_campaign_items')).toBe(0);
+    expect(dbFileSha256()).toBe(fileBefore);
+  });
+
+  it('honors the explicit exact-host scope and reports roots as out of scope', async () => {
+    const store = makeStore();
+    try {
+      activateVariedSourceC(store);
+    } finally {
+      store.close();
+    }
+
+    const captured = captureIo();
+    const code = await runBatchCli(
+      [
+        '--db',
+        dbPath(),
+        '--sample-size',
+        '10',
+        '--sample-seed',
+        'pilot-exact',
+        '--sample-scope',
+        'exact',
+        '--json',
+      ],
+      { io: captured.io, clock: () => NOW },
+    );
+
+    expect(code).toBe(0);
+    const payload = jsonOutput(captured) as {
+      manifest: {
+        scope: string;
+        selected: Array<{ canonicalHostname: string; entryKind: string }>;
+        eligibility: { excludedByReason: Record<string, number> };
+      };
+    };
+    expect(payload.manifest.scope).toBe('exact_host');
+    expect(payload.manifest.selected.map((candidate) => candidate.canonicalHostname)).toEqual([
+      'sub.alpha-sample.test',
+      'sub.beta-sample.test',
+    ]);
+    expect(payload.manifest.selected.every((candidate) => candidate.entryKind === 'exact_host')).toBe(true);
+    expect(payload.manifest.eligibility.excludedByReason.OUT_OF_SCOPE).toBe(4);
+  });
+
+  it('never falls back to the unfiltered pool when every subject was assessed', async () => {
+    const store = makeStore();
+    try {
+      activateSourceC(store, ['assessed-one.test', 'assessed-two.test']);
+      store.recordDomainAssessment(assessmentFor('assessed-one.test', 'a-1', NOW - DAY));
+      store.recordDomainAssessment(assessmentFor('assessed-two.test', 'a-2', NOW - DAY));
+    } finally {
+      store.close();
+    }
+    const campaignsBefore = countRows(dbPath(), 'assessment_campaigns');
+
+    const captured = captureIo();
+    const code = await runBatchCli(
+      [
+        '--db',
+        dbPath(),
+        '--sample-size',
+        '3',
+        '--sample-seed',
+        'pilot-empty',
+        '--json',
+      ],
+      { io: captured.io, clock: () => NOW },
+    );
+
+    expect(code).toBe(1);
+    const payload = jsonOutput(captured) as {
+      error: string;
+      manifest: {
+        selectedCount: number;
+        shortfallCount: number;
+        eligibility: { eligibleCandidates: number; excludedByReason: Record<string, number> };
+        warnings: Array<{ code: string }>;
+      };
+    };
+    expect(payload.error).toMatch(/no eligible candidates/i);
+    expect(payload.manifest.selectedCount).toBe(0);
+    expect(payload.manifest.shortfallCount).toBe(3);
+    expect(payload.manifest.eligibility.eligibleCandidates).toBe(0);
+    expect(payload.manifest.eligibility.excludedByReason.PREVIOUSLY_ASSESSED).toBe(2);
+    expect(payload.manifest.warnings.map((warning) => warning.code)).toContain('NO_ELIGIBLE_CANDIDATES');
+    expect(countRows(dbPath(), 'assessment_campaigns')).toBe(campaignsBefore);
+    expect(countRows(dbPath(), 'domain_assessments')).toBe(2);
+  });
+
+  it('fails safely when the database does not exist', async () => {
+    const captured = captureIo();
+    const code = await runBatchCli(
+      [
+        '--db',
+        join(tempDir, 'missing.sqlite'),
+        '--sample-size',
+        '10',
+        '--sample-seed',
+        'pilot-missing',
+      ],
+      { io: captured.io, clock: () => NOW },
+    );
+    expect(code).toBe(2);
+    expect(captured.err.join('\n')).toContain('does not exist');
+    expect(existsSync(join(tempDir, 'missing.sqlite'))).toBe(false);
   });
 });

@@ -39,6 +39,13 @@ import type { IntelSourceId } from '../src/core/sync/types';
 import { projectCampaignFreshness } from '../src/core/verify/batch/freshness';
 import { runAssessmentCampaign } from '../src/core/verify/batch/runner';
 import {
+  MAX_SAMPLE_SIZE,
+  SAMPLE_EXCLUSION_REASONS,
+  planSampleFromStore,
+  type SamplePlanManifest,
+  type SampleScope,
+} from '../src/core/verify/batch/sample-plan';
+import {
   selectCampaignOperatorCandidates,
   selectCampaignSourceCandidates,
 } from '../src/core/verify/batch/selection';
@@ -70,11 +77,25 @@ const USAGE_TEXT = [
   '  --dry-run            explicit preview (the default)',
   '  --json               machine-readable JSON output',
   '',
+  'Auditable sample plan (Phase 6L.2, PREVIEW ONLY — never creates a campaign):',
+  `  --sample-size <n>    eligible candidates to select (max ${MAX_SAMPLE_SIZE})`,
+  '  --sample-seed <s>    required with --sample-size; preserved verbatim',
+  '  --sample-scope <s>   all (default) | root | exact; an explicit view, no inference',
+  '                       Excludes previously assessed hostnames and reports every',
+  '                       exclusion by reason. Cannot be combined with --execute.',
+  '',
   'SMTP is unavailable in bulk campaigns. Freshness reuse is 24 h and never',
   'applies to a failed latest attempt. Exit 130 means interrupted and PAUSED.',
 ].join('\n');
 
 export type BatchSourceSpec = 'sourcec' | 'fakefilter' | 'all';
+
+/** Opt-in auditable sample plan; preview only, never a campaign request. */
+export interface SampleCliOptions {
+  readonly size: number;
+  readonly seed: string;
+  readonly scope: SampleScope;
+}
 
 export interface ParsedBatchCliArgs {
   readonly ok: boolean;
@@ -90,6 +111,8 @@ export interface ParsedBatchCliArgs {
   readonly limitProvided: boolean;
   readonly execute: boolean;
   readonly dryRun: boolean;
+  /** Non-null only when the operator requested an auditable sample plan. */
+  readonly sample: SampleCliOptions | null;
   readonly resumeId?: string;
   readonly statusId?: string;
   readonly retryFailed: boolean;
@@ -109,6 +132,7 @@ function usage(message: string): ParsedBatchCliArgs {
     limitProvided: false,
     execute: false,
     dryRun: true,
+    sample: null,
     retryFailed: false,
     forceReassess: false,
     json: false,
@@ -154,6 +178,10 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
   let retryFailed = false;
   let forceReassess = false;
   let json = false;
+  let sampleSize: number | null = null;
+  let sampleSeed: string | undefined;
+  let sampleScope: SampleScope = 'all';
+  let sampleScopeProvided = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -230,6 +258,51 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
       case '--json':
         json = true;
         break;
+      case '--sample-size': {
+        const raw = argv[(index += 1)];
+        if (raw === undefined) return usage('missing value for --sample-size');
+        if (!/^[0-9]+$/.test(raw)) return usage('--sample-size must be a positive integer');
+        const parsed = Number.parseInt(raw, 10);
+        if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+          return usage('--sample-size must be a positive integer');
+        }
+        if (parsed > MAX_SAMPLE_SIZE) {
+          return usage(`--sample-size must not exceed ${MAX_SAMPLE_SIZE} candidates`);
+        }
+        sampleSize = parsed;
+        break;
+      }
+      case '--sample-seed': {
+        const raw = argv[(index += 1)];
+        if (raw === undefined || raw.trim().length === 0) {
+          return usage('missing value for --sample-seed');
+        }
+        sampleSeed = raw;
+        break;
+      }
+      case '--sample-scope': {
+        const raw = argv[(index += 1)];
+        if (raw === undefined || raw.length === 0) return usage('missing value for --sample-scope');
+        sampleScopeProvided = true;
+        switch (raw) {
+          case 'all':
+            sampleScope = 'all';
+            break;
+          case 'root':
+          case 'root-domain':
+          case 'root_domain':
+            sampleScope = 'root_domain';
+            break;
+          case 'exact':
+          case 'exact-host':
+          case 'exact_host':
+            sampleScope = 'exact_host';
+            break;
+          default:
+            return usage(`unknown sample scope "${raw}" (expected all | root | exact)`);
+        }
+        break;
+      }
       default:
         return usage(`unknown argument "${arg ?? ''}"`);
     }
@@ -249,6 +322,23 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
   }
   if (resumeId !== undefined && statusId !== undefined) {
     return usage('--resume and --status are mutually exclusive');
+  }
+
+  const sampleRequested = sampleSize !== null || sampleSeed !== undefined || sampleScopeProvided;
+  if (sampleRequested) {
+    if (sampleSize === null) return usage('--sample-size is required for an auditable sample plan');
+    if (sampleSeed === undefined) return usage('--sample-seed is required for an auditable sample plan');
+    if (execute) return usage('sample planning is preview-only and cannot be combined with --execute');
+    if (retryFailed) return usage('sample planning cannot be combined with --retry-failed');
+    if (resumeId !== undefined) return usage('sample planning cannot be combined with --resume');
+    if (statusId !== undefined) return usage('sample planning cannot be combined with --status');
+    if (forceReassess) {
+      return usage('sample planning excludes previously assessed hostnames; --force-reassess is contradictory');
+    }
+    if (inputFile !== undefined) return usage('sample planning reads source snapshots and cannot use --input-file');
+    if (limitProvided || all) {
+      return usage('sample planning uses --sample-size; it cannot be combined with --limit/--all');
+    }
   }
 
   if (statusId !== undefined) {
@@ -285,6 +375,9 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
     limitProvided,
     execute,
     dryRun: !execute,
+    sample: sampleRequested
+      ? { size: sampleSize!, seed: sampleSeed!, scope: sampleScope }
+      : null,
     resumeId,
     statusId,
     retryFailed,
@@ -665,6 +758,128 @@ async function runCreatePreview(
   return 0;
 }
 
+function formatAge(ms: number | null): string {
+  if (ms === null) return 'n/a';
+  return `${Math.round((ms / 3_600_000) * 10) / 10} h`;
+}
+
+function printSamplePlan(manifest: SamplePlanManifest, io: BatchCliIo): void {
+  io.out(
+    `${LOG_TAG} sample plan (preview only) scope=${manifest.scope} requested=${manifest.requestedSize} ` +
+      `selected=${manifest.selectedCount} eligible=${manifest.eligibility.eligibleCandidates} ` +
+      `excluded=${manifest.eligibility.excludedRows} shortfall=${manifest.shortfallCount} ` +
+      `truncated=${manifest.truncatedCount}`,
+  );
+  io.out(
+    `${LOG_TAG} seed=${JSON.stringify(manifest.seed)} algorithm=${manifest.algorithm} ` +
+      `policy=${manifest.eligibilityPolicy}`,
+  );
+  for (const source of manifest.sources) {
+    const snapshot = source.snapshot;
+    io.out(
+      `${LOG_TAG} source ${source.sourceId} role=${source.role} qualification=${source.qualification} ` +
+        `support=${source.classificationSupport} enforcement=${source.enforcementEligibility} ` +
+        `snapshot=${snapshot?.snapshotId ?? 'none'} ` +
+        `retrieved=${snapshot === null ? 'never' : new Date(snapshot.retrievedAt).toISOString()} ` +
+        `age=${formatAge(source.snapshotAgeMs)} freshness=${source.freshnessState} ` +
+        `sha256=${snapshot?.artifactSha256 ?? 'none'} rows=${source.currentRows} eligible=${source.eligibleRows}`,
+    );
+  }
+  io.out(
+    `${LOG_TAG} eligibility: current=${manifest.eligibility.currentRowsEvaluated} ` +
+      `notCurrentIgnored=${manifest.eligibility.notCurrentRowsIgnored} ` +
+      `excluded=${manifest.eligibility.excludedRows} eligible=${manifest.eligibility.eligibleCandidates}`,
+  );
+  const reasons = SAMPLE_EXCLUSION_REASONS.filter(
+    (reason) => manifest.eligibility.excludedByReason[reason] > 0,
+  );
+  io.out(
+    `${LOG_TAG} excluded by reason: ` +
+      (reasons.length === 0
+        ? 'none'
+        : reasons.map((reason) => `${reason}=${manifest.eligibility.excludedByReason[reason]}`).join(' ')),
+  );
+  io.out(
+    `${LOG_TAG} previously assessed: total=${manifest.previouslyAssessed.totalAssessedHostnames} ` +
+      `canonical=${manifest.previouslyAssessed.canonicalAssessedHostnames} ` +
+      `inPool=${manifest.previouslyAssessed.intersectingPoolCount} ` +
+      `fingerprint=${manifest.previouslyAssessed.fingerprint}`,
+  );
+  io.out(
+    `${LOG_TAG} fingerprints: candidateSet=${manifest.fingerprints.candidateSet} ` +
+      `exclusionSet=${manifest.fingerprints.exclusionSet} population=${manifest.fingerprints.population} ` +
+      `selection=${manifest.fingerprints.selection} manifest=${manifest.fingerprints.manifest}`,
+  );
+  for (const warning of manifest.warnings) {
+    io.out(`${LOG_TAG} warning ${warning.code}: ${warning.message}`);
+  }
+  for (const note of manifest.policyNotes) {
+    io.out(`${LOG_TAG} policy: ${note}`);
+  }
+  for (const candidate of manifest.selected.slice(0, 20)) {
+    io.out(
+      `${LOG_TAG} selected ${candidate.canonicalHostname} kind=${candidate.entryKind} ` +
+        `domain=${candidate.registrableDomain} sources=${candidate.sourceIds.join(',')} ` +
+        `snapshots=${candidate.sourceSnapshotIds.join(',')}`,
+    );
+  }
+  if (manifest.selectedCount > 20) {
+    io.out(`${LOG_TAG} ... ${manifest.selectedCount - 20} more selected candidate(s) not printed`);
+  }
+  if (manifest.exclusions.length > 0) {
+    io.out(
+      `${LOG_TAG} ${manifest.exclusions.length} exclusion(s) are reported in full in --json output`,
+    );
+  }
+  io.out(
+    `${LOG_TAG} preview only — no campaign, no sample file, no DNS, no SMTP, no database write; ` +
+      'sample generation is not authorized by this command',
+  );
+}
+
+async function runSamplePreview(
+  parsed: ParsedBatchCliArgs,
+  deps: BatchCliDependencies,
+  io: BatchCliIo,
+): Promise<number> {
+  const dbPath = databasePathFor(parsed);
+  const store = openReadOnly(dbPath);
+  try {
+    const manifest = planSampleFromStore(store, {
+      sourceIds: parsed.sourceIds,
+      seed: parsed.sample!.seed,
+      size: parsed.sample!.size,
+      scope: parsed.sample!.scope,
+      nowMs: (deps.clock ?? Date.now)(),
+    });
+    const error =
+      manifest.selectedCount === 0
+        ? 'no eligible candidates — nothing can be sampled from this snapshot'
+        : null;
+    if (parsed.json) {
+      io.out(
+        JSON.stringify(
+          {
+            mode: 'sample-preview',
+            execute: false,
+            campaignId: null,
+            manifest,
+            error,
+          },
+          null,
+          2,
+        ),
+      );
+    } else {
+      if (error !== null) io.err(`${LOG_TAG} ${error}`);
+      printSamplePlan(manifest, io);
+    }
+    return manifest.selectedCount === 0 ? 1 : 0;
+  } finally {
+    store.close();
+  }
+}
+
 async function runStatus(
   parsed: ParsedBatchCliArgs,
   deps: BatchCliDependencies,
@@ -1032,6 +1247,9 @@ async function dispatch(
     if (parsed.json) io.out(JSON.stringify(executionPayload('resume', result), null, 2));
     else printExecutionResult('resume', result, io);
     return result.exitCode;
+  }
+  if (parsed.sample !== null) {
+    return runSamplePreview(parsed, deps, io);
   }
   if (!parsed.execute) {
     return runCreatePreview(parsed, deps, io);
