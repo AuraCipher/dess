@@ -1,0 +1,156 @@
+{
+  "mode": "create-preview",
+  "execute": false,
+  "campaignId": null,
+  "selection": {
+    "origin": "OPERATOR_INPUT",
+    "availableCount": 10,
+    "selectedCount": 10,
+    "truncatedCount": 0,
+    "selectionLimit": 10,
+    "sourceIds": [
+      "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+    ],
+    "sourceSnapshotIds": [],
+    "inputFileSha256": "bfe46d6c1b532707f8331f7c559e29f76e7168888f985b1af9feaebac46c7fec",
+    "inputFilePath": "/home/hasan/flux/dess/ops/phase-6l1/reassessment-input.txt",
+    "inputFileBytes": 257,
+    "domain": null,
+    "sourceStatuses": [],
+    "sampleCandidates": [
+      {
+        "canonicalHostname": "000-webmail.myhome-server.de",
+        "registrableDomain": "myhome-server.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000000000000000000.dynv6.net",
+        "registrableDomain": "dynv6.net",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.ddnss.de",
+        "registrableDomain": "ddnss.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.ddnss.org",
+        "registrableDomain": "ddnss.org",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyn-ip24.de",
+        "registrableDomain": "dyn-ip24.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyn.ddnss.de",
+        "registrableDomain": "ddnss.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyn.home-webserver.de",
+        "registrableDomain": "home-webserver.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyndns.ddnss.de",
+        "registrableDomain": "ddnss.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyndns1.de",
+        "registrableDomain": "dyndns1.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.home-webserver.de",
+        "registrableDomain": "home-webserver.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      }
+    ],
+    "sampleCandidatesTruncated": 0
+  },
+  "freshness": {
+    "checkedAt": 1796546399831,
+    "freshnessWindowMs": 86400000,
+    "forceReassess": false,
+    "total": 10,
+    "freshCount": 0,
+    "staleCount": 10,
+    "neverAssessedCount": 0,
+    "failedCount": 0,
+    "eligibleToSkipCount": 0
+  },
+  "freshnessError": null,
+  "operatorFile": {
+    "filePath": "/home/hasan/flux/dess/ops/phase-6l1/reassessment-input.txt",
+    "fileBytes": 257,
+    "fileSha256": "bfe46d6c1b532707f8331f7c559e29f76e7168888f985b1af9feaebac46c7fec",
+    "format": "PLAIN_TEXT",
+    "stats": {
+      "totalRecordsDetected": 10,
+      "validDomainRecords": 10,
+      "validEmailRecords": 0,
+      "uniqueCandidateDomains": 10,
+      "duplicateDomainRecords": 0,
+      "duplicateEmailRecords": 0,
+      "emailDerivedCandidateDomains": 0,
+      "invalidRecords": 0,
+      "unsupportedRecords": 0,
+      "rejectedIpLiterals": 0,
+      "rejectedUrls": 0,
+      "rejectedWildcards": 0,
+      "rejectedPublicSuffixes": 0,
+      "rejectedRecords": 0,
+      "blankLines": 1,
+      "commentLines": 0,
+      "oversizedRecords": 0,
+      "errorDetailsTruncated": false
+    },
+    "errors": [],
+    "fatalError": null,
+    "strict": false,
+    "strictRejected": false
+  }
+}

@@ -1,0 +1,1049 @@
+{
+  "manifestVersion": "dess-phase-6l1-manifest/1",
+  "phase": "6L.1",
+  "purpose": "Controlled, bounded reassessment of the previously unavailable DNS observations from the completed Phase 6J 25-domain pilot. This is not the 100-domain pilot and does not expand any campaign or source set.",
+  "frozenAt": 1796546392312,
+  "frozenAtIso": "2026-12-06T08:39:52.312Z",
+  "authorization": {
+    "scope": "Only the ten Phase 6J items whose persisted DNS observation is wholly unavailable and whose persisted failures are transient resolver failures.",
+    "explicitlyNotAuthorized": [
+      "100-domain pilot or sample",
+      "Source C expansion or new source candidates",
+      "SMTP probing",
+      "classification, enforcement, blocking or restriction",
+      "OD-02, OD-03 or OD-18 changes",
+      "source synchronization",
+      "snapshot or historical evidence mutation",
+      "Git push, merge, rebase, amend or history rewrite"
+    ]
+  },
+  "originalCampaign": {
+    "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+    "origin": "SOURCE_SNAPSHOT",
+    "sourceIds": [
+      "DESS-SRC-003"
+    ],
+    "sourceSnapshotIds": [
+      "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+    ],
+    "status": "COMPLETED",
+    "selectionLimit": 25,
+    "availableCount": 10455,
+    "selectedCount": 25,
+    "truncatedCount": 10430,
+    "forceReassess": false,
+    "retryGeneration": 0,
+    "createdAt": 1795599290476,
+    "createdAtIso": "2026-11-25T09:34:50.476Z",
+    "startedAt": 1795599290607,
+    "startedAtIso": "2026-11-25T09:34:50.607Z",
+    "completedAt": 1795599299232,
+    "completedAtIso": "2026-11-25T09:34:59.232Z",
+    "completedItems": 25,
+    "assessmentCount": 25,
+    "dnsStatusCounts": {
+      "ok": 8,
+      "degraded": 7,
+      "unavailable": 10
+    }
+  },
+  "selectionRule": {
+    "sourceUniverse": "All 25 items of the original campaign (unique exact canonical hostnames).",
+    "include": [
+      "dns_status = 'unavailable'",
+      "success = 1",
+      "has_mx IS NULL",
+      "null_mx IS NULL",
+      "used_a_fallback = 0",
+      "mx_hosts = '[]'",
+      "a_record_ips = '[]'",
+      "outcomes = '[\"DNS_UNAVAILABLE\"]'",
+      "component_errors contains at least one explicit transient resolver code"
+    ],
+    "excluded": [
+      "dns_status = ok (definitive success, including definitive NXDOMAIN/NODATA)",
+      "dns_status = degraded with definitive valid MX present",
+      "dns_status = degraded with definitive NXDOMAIN on MX/A/DMARC"
+    ],
+    "transientCodesConsidered": [
+      "ECANCELLED",
+      "DEADLINE_EXHAUSTED",
+      "ETIMEDOUT",
+      "TIMEOUT",
+      "SERVFAIL",
+      "REFUSED",
+      "EAI_AGAIN"
+    ],
+    "dedupe": "One candidate per exact canonical hostname; original campaign hostnames are unique.",
+    "maxCandidates": 25,
+    "resultCount": 10,
+    "selectionSql": "SELECT i.position, i.canonical_hostname, i.registrable_domain, i.correlation_id,\n       i.status, i.attempts, i.created_at AS item_created_at, i.completed_at AS item_completed_at,\n       a.assessment_id, a.created_at, a.completed_at, a.success, a.dns_status,\n       a.has_mx, a.null_mx, a.used_a_fallback, a.mx_hosts, a.a_record_ips,\n       a.outcomes, a.component_errors, a.failure_code\nFROM assessment_campaign_items i\nJOIN domain_assessments a ON a.assessment_id = i.assessment_id\nWHERE i.campaign_id = 'campaign-20261125093450476-7d006c00b9d1'\n  AND a.dns_status = 'unavailable'\n  AND a.success = 1\n  AND a.has_mx IS NULL\n  AND a.null_mx IS NULL\n  AND a.used_a_fallback = 0\n  AND a.mx_hosts = '[]'\n  AND a.a_record_ips = '[]'\n  AND a.outcomes = '[\"DNS_UNAVAILABLE\"]'\n  AND (a.component_errors LIKE '%ECANCELLED%'\n    OR a.component_errors LIKE '%DEADLINE_EXHAUSTED%'\n    OR a.component_errors LIKE '%DEADLINE EXHAUSTED%'\n    OR a.component_errors LIKE '%ETIMEDOUT%'\n    OR a.component_errors LIKE '%TIMEOUT%'\n    OR a.component_errors LIKE '%TIMED OUT%'\n    OR a.component_errors LIKE '%SERVFAIL%'\n    OR a.component_errors LIKE '%REFUSED%'\n    OR a.component_errors LIKE '%EAI_AGAIN%')\nORDER BY i.position"
+  },
+  "canonicalDatabase": {
+    "path": "src/core/data/dess.sqlite",
+    "absolutePath": "/home/hasan/flux/dess/src/core/data/dess.sqlite",
+    "sha256": "3e6a1e86e7f24745ea7e6520cbe5101626a71aef22b1c8b03266c7f70ed2666e",
+    "bytes": 4595712,
+    "journalMode": "wal",
+    "userVersion": 0,
+    "schemaSha256": "105c3da3004bce7db30d1243d9b98d3356400e3ca48c9023c072ea2142471e95",
+    "integrityCheck": "ok",
+    "quickCheck": "ok",
+    "foreignKeyCheck": [],
+    "tableCounts": {
+      "assessment_campaigns": 1,
+      "assessment_campaign_items": 25,
+      "domain_assessments": 25,
+      "source_snapshots": 2,
+      "source_domain_evidence": 15222,
+      "blocked_domains": 0,
+      "blocked_mx_hosts": 0,
+      "blocked_mx_ips": 0,
+      "allowed_domains": 0,
+      "verification_logs": 0,
+      "domain_intelligence": 0,
+      "temporary_restrictions": 0,
+      "velocity_domain_observations": 0,
+      "velocity_mxip_observations": 0
+    },
+    "capturedAt": 1796546392312,
+    "capturedAtIso": "2026-12-06T08:39:52.312Z",
+    "note": "Pre-execution baseline identity. Execution appends campaign, campaign-item and NOT_CLASSIFIED assessment rows, so the database SHA-256 will change by design."
+  },
+  "candidateCount": 10,
+  "candidates": [
+    {
+      "ordinal": 1,
+      "canonicalHostname": "000-webmail.myhome-server.de",
+      "registrableDomain": "myhome-server.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000-webmail.myhome-server.de",
+        "position": 2,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "4ad5781a-cc46-4300-9cd2-c1a001a2861b",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599292224,
+        "completedAtIso": "2026-11-25T09:34:52.224Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "4ad5781a-cc46-4300-9cd2-c1a001a2861b",
+        "createdAt": 1795599291424,
+        "createdAtIso": "2026-11-25T09:34:51.424Z",
+        "completedAt": 1795599292224,
+        "completedAtIso": "2026-11-25T09:34:52.224Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000-webmail.myhome-server.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000-webmail.myhome-server.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000-webmail.myhome-server.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000-webmail.myhome-server.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 2,
+      "canonicalHostname": "000000000000000000.dynv6.net",
+      "registrableDomain": "dynv6.net",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000000000000000000.dynv6.net",
+        "position": 4,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "ceaa1798-d377-40ca-bc83-465ade9c20d4",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599293030,
+        "completedAtIso": "2026-11-25T09:34:53.030Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "ceaa1798-d377-40ca-bc83-465ade9c20d4",
+        "createdAt": 1795599292228,
+        "createdAtIso": "2026-11-25T09:34:52.228Z",
+        "completedAt": 1795599293030,
+        "completedAtIso": "2026-11-25T09:34:53.030Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000000000000000000.dynv6.net)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000000000000000000.dynv6.net)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000000000000000000.dynv6.net)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000000000000000000.dynv6.net)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 3,
+      "canonicalHostname": "000webmail.ddnss.de",
+      "registrableDomain": "ddnss.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.ddnss.de",
+        "position": 5,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "7e73a900-a929-4bf2-850a-2e606941279b",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599293036,
+        "completedAtIso": "2026-11-25T09:34:53.036Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "7e73a900-a929-4bf2-850a-2e606941279b",
+        "createdAt": 1795599292234,
+        "createdAtIso": "2026-11-25T09:34:52.234Z",
+        "completedAt": 1795599293036,
+        "completedAtIso": "2026-11-25T09:34:53.036Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.ddnss.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.ddnss.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.ddnss.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.ddnss.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 4,
+      "canonicalHostname": "000webmail.ddnss.org",
+      "registrableDomain": "ddnss.org",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.ddnss.org",
+        "position": 6,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "fb53b15d-7436-4599-b15b-70c8e911fbea",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599293836,
+        "completedAtIso": "2026-11-25T09:34:53.836Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "fb53b15d-7436-4599-b15b-70c8e911fbea",
+        "createdAt": 1795599293034,
+        "createdAtIso": "2026-11-25T09:34:53.034Z",
+        "completedAt": 1795599293836,
+        "completedAtIso": "2026-11-25T09:34:53.836Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.ddnss.org)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.ddnss.org)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.ddnss.org)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.ddnss.org)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 5,
+      "canonicalHostname": "000webmail.dyn-ip24.de",
+      "registrableDomain": "dyn-ip24.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.dyn-ip24.de",
+        "position": 7,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "847a70d9-8e1e-4d47-ac60-fcb8b11a6e0b",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599293843,
+        "completedAtIso": "2026-11-25T09:34:53.843Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "847a70d9-8e1e-4d47-ac60-fcb8b11a6e0b",
+        "createdAt": 1795599293040,
+        "createdAtIso": "2026-11-25T09:34:53.040Z",
+        "completedAt": 1795599293843,
+        "completedAtIso": "2026-11-25T09:34:53.843Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyn-ip24.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyn-ip24.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyn-ip24.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyn-ip24.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 6,
+      "canonicalHostname": "000webmail.dyn.ddnss.de",
+      "registrableDomain": "ddnss.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.dyn.ddnss.de",
+        "position": 8,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "c62f1874-6be1-4480-8834-a999e93191ee",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599294642,
+        "completedAtIso": "2026-11-25T09:34:54.642Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "c62f1874-6be1-4480-8834-a999e93191ee",
+        "createdAt": 1795599293841,
+        "createdAtIso": "2026-11-25T09:34:53.841Z",
+        "completedAt": 1795599294642,
+        "completedAtIso": "2026-11-25T09:34:54.642Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyn.ddnss.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyn.ddnss.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyn.ddnss.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyn.ddnss.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 7,
+      "canonicalHostname": "000webmail.dyn.home-webserver.de",
+      "registrableDomain": "home-webserver.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.dyn.home-webserver.de",
+        "position": 9,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "12f6f44d-2ce0-47f8-ad46-3693d5b0453a",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599294648,
+        "completedAtIso": "2026-11-25T09:34:54.648Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "12f6f44d-2ce0-47f8-ad46-3693d5b0453a",
+        "createdAt": 1795599293846,
+        "createdAtIso": "2026-11-25T09:34:53.846Z",
+        "completedAt": 1795599294648,
+        "completedAtIso": "2026-11-25T09:34:54.648Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyn.home-webserver.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyn.home-webserver.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyn.home-webserver.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyn.home-webserver.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 8,
+      "canonicalHostname": "000webmail.dyndns.ddnss.de",
+      "registrableDomain": "ddnss.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.dyndns.ddnss.de",
+        "position": 10,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "e3f457af-da62-42fe-ab41-d2803429ea28",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599295448,
+        "completedAtIso": "2026-11-25T09:34:55.448Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "e3f457af-da62-42fe-ab41-d2803429ea28",
+        "createdAt": 1795599294647,
+        "createdAtIso": "2026-11-25T09:34:54.647Z",
+        "completedAt": 1795599295448,
+        "completedAtIso": "2026-11-25T09:34:55.448Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyndns.ddnss.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyndns.ddnss.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyndns.ddnss.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns.ddnss.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 9,
+      "canonicalHostname": "000webmail.dyndns1.de",
+      "registrableDomain": "dyndns1.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.dyndns1.de",
+        "position": 11,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "08641c31-0626-4e6d-a487-f63f8a951b94",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599295452,
+        "completedAtIso": "2026-11-25T09:34:55.452Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "08641c31-0626-4e6d-a487-f63f8a951b94",
+        "createdAt": 1795599294652,
+        "createdAtIso": "2026-11-25T09:34:54.652Z",
+        "completedAt": 1795599295452,
+        "completedAtIso": "2026-11-25T09:34:55.452Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyndns1.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyndns1.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyndns1.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    },
+    {
+      "ordinal": 10,
+      "canonicalHostname": "000webmail.home-webserver.de",
+      "registrableDomain": "home-webserver.de",
+      "originalCampaignItem": {
+        "campaignId": "campaign-20261125093450476-7d006c00b9d1",
+        "itemKey": "campaign-20261125093450476-7d006c00b9d1/000webmail.home-webserver.de",
+        "position": 12,
+        "status": "COMPLETED",
+        "attempts": 1,
+        "correlationId": "4de639db-a203-44f6-b237-3fd5ab6e8a6b",
+        "createdAt": 1795599290476,
+        "createdAtIso": "2026-11-25T09:34:50.476Z",
+        "completedAt": 1795599296251,
+        "completedAtIso": "2026-11-25T09:34:56.251Z"
+      },
+      "previousAssessment": {
+        "assessmentId": "4de639db-a203-44f6-b237-3fd5ab6e8a6b",
+        "createdAt": 1795599295450,
+        "createdAtIso": "2026-11-25T09:34:55.450Z",
+        "completedAt": 1795599296251,
+        "completedAtIso": "2026-11-25T09:34:56.251Z",
+        "success": true,
+        "dnsStatus": "unavailable",
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "hasSpf": null,
+        "hasDmarc": null,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.home-webserver.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.home-webserver.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.home-webserver.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.home-webserver.de)"
+        ],
+        "transientErrorCodes": [
+          "ECANCELLED"
+        ],
+        "transientQueryCount": 4,
+        "failureCode": null,
+        "classificationState": "NOT_CLASSIFIED",
+        "policyVersion": "dess-intel-assess-policy/1",
+        "implementationVersion": "dess-intel-verify/1",
+        "sourceIds": [
+          "DESS-SRC-003"
+        ],
+        "sourceSnapshotIds": [
+          "6a0cd01d-4e22-4b67-b93e-569d427b0935"
+        ],
+        "lineageState": "POTENTIAL_CORRELATION",
+        "sourceRefs": [
+          {
+            "sourceId": "DESS-SRC-003",
+            "sourceName": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+            "role": "SUPPORTING_ONLY_FEED",
+            "qualification": "SUPPORTING_ONLY",
+            "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+            "snapshotRetrievedAt": 1795599199795,
+            "snapshotRetrievedAtIso": "2026-11-25T09:33:19.795Z",
+            "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+            "sourceFirstSeen": null,
+            "sourceLastSeen": null,
+            "lineageState": "POTENTIAL_CORRELATION"
+          }
+        ]
+      }
+    }
+  ],
+  "excludedItems": [
+    {
+      "position": 0,
+      "canonicalHostname": "0-mail.com",
+      "registrableDomain": "0-mail.com",
+      "dnsStatus": "degraded",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "6fa37357-8a08-4190-9b19-75795ee7441a",
+      "reason": "Definitive valid MX present; degraded only on ancillary observations (DEADLINE_EXHAUSTED, ECANCELLED). Not a wholly unavailable observation."
+    },
+    {
+      "position": 1,
+      "canonicalHostname": "0-mailer.dynv6.net",
+      "registrableDomain": "dynv6.net",
+      "dnsStatus": "degraded",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "2f0facba-82fa-4de5-8421-fb941ee03121",
+      "reason": "Definitive valid MX present; degraded only on ancillary observations (DEADLINE_EXHAUSTED, ECANCELLED). Not a wholly unavailable observation."
+    },
+    {
+      "position": 3,
+      "canonicalHostname": "000000000000000.theworkpc.com",
+      "registrableDomain": "theworkpc.com",
+      "dnsStatus": "degraded",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "025a9717-c7b4-414b-94ac-5b2538fc2b23",
+      "reason": "Definitive valid MX present; degraded only on ancillary observations (DEADLINE_EXHAUSTED, ECANCELLED). Not a wholly unavailable observation."
+    },
+    {
+      "position": 13,
+      "canonicalHostname": "00jac.com",
+      "registrableDomain": "00jac.com",
+      "dnsStatus": "ok",
+      "hasMx": false,
+      "outcomes": [
+        "NO_CURRENT_MAIL_INFRASTRUCTURE"
+      ],
+      "previousAssessmentId": "295f11fe-97b4-4dd1-82a0-dd3f1896056a",
+      "reason": "Definitive NXDOMAIN on MX/A/TXT/DMARC; no persisted transient resolver failure."
+    },
+    {
+      "position": 14,
+      "canonicalHostname": "01022.hk",
+      "registrableDomain": "01022.hk",
+      "dnsStatus": "degraded",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "a9ada6e0-2fa6-446a-ae74-1c8f8cc1f40a",
+      "reason": "Definitive valid MX present; degraded only on ancillary observations (ECANCELLED). Not a wholly unavailable observation."
+    },
+    {
+      "position": 15,
+      "canonicalHostname": "010530.xyz",
+      "registrableDomain": "010530.xyz",
+      "dnsStatus": "ok",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT"
+      ],
+      "previousAssessmentId": "7935e519-ebed-4446-ab29-da25dcf4029d",
+      "reason": "Definitive DNS success (valid MX/A); any ENODATA/ENOTFOUND records are definitive absence, not transient failure."
+    },
+    {
+      "position": 16,
+      "canonicalHostname": "01130.hk",
+      "registrableDomain": "01130.hk",
+      "dnsStatus": "degraded",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "4e37f72a-a71a-40c1-9084-34b65517972b",
+      "reason": "Definitive valid MX present; degraded only on ancillary observations (ECANCELLED). Not a wholly unavailable observation."
+    },
+    {
+      "position": 17,
+      "canonicalHostname": "020307.xyz",
+      "registrableDomain": "020307.xyz",
+      "dnsStatus": "ok",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT"
+      ],
+      "previousAssessmentId": "bd34e4e9-c2b9-41f3-b65c-2c2668ae63f7",
+      "reason": "Definitive DNS success (valid MX/A); any ENODATA/ENOTFOUND records are definitive absence, not transient failure."
+    },
+    {
+      "position": 18,
+      "canonicalHostname": "027168.com",
+      "registrableDomain": "027168.com",
+      "dnsStatus": "degraded",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "1585b9cf-b00d-412b-87b4-7d3f4a77d04c",
+      "reason": "Definitive valid MX present; degraded only on ancillary observations (ECANCELLED). Not a wholly unavailable observation."
+    },
+    {
+      "position": 19,
+      "canonicalHostname": "045692.xyz",
+      "registrableDomain": "045692.xyz",
+      "dnsStatus": "ok",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT"
+      ],
+      "previousAssessmentId": "e036cff9-e9a3-4634-a723-6630bd0aaa7a",
+      "reason": "Definitive DNS success (valid MX/A); any ENODATA/ENOTFOUND records are definitive absence, not transient failure."
+    },
+    {
+      "position": 20,
+      "canonicalHostname": "062e.com",
+      "registrableDomain": "062e.com",
+      "dnsStatus": "ok",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT"
+      ],
+      "previousAssessmentId": "881963b7-9b0c-42fb-b4da-65fa142f5870",
+      "reason": "Definitive DNS success (valid MX/A); any ENODATA/ENOTFOUND records are definitive absence, not transient failure."
+    },
+    {
+      "position": 21,
+      "canonicalHostname": "0815.ru",
+      "registrableDomain": "0815.ru",
+      "dnsStatus": "ok",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT"
+      ],
+      "previousAssessmentId": "5618927a-ba25-461a-85d3-a5a13c9396b1",
+      "reason": "Definitive DNS success (valid MX/A); any ENODATA/ENOTFOUND records are definitive absence, not transient failure."
+    },
+    {
+      "position": 22,
+      "canonicalHostname": "0815.su",
+      "registrableDomain": "0815.su",
+      "dnsStatus": "ok",
+      "hasMx": false,
+      "outcomes": [
+        "NO_CURRENT_MAIL_INFRASTRUCTURE"
+      ],
+      "previousAssessmentId": "83770ad7-b415-4db4-aad0-43e368d10380",
+      "reason": "Definitive NXDOMAIN on MX/A/TXT/DMARC; no persisted transient resolver failure."
+    },
+    {
+      "position": 23,
+      "canonicalHostname": "0845.ru",
+      "registrableDomain": "0845.ru",
+      "dnsStatus": "degraded",
+      "hasMx": false,
+      "outcomes": [
+        "NO_CURRENT_MAIL_INFRASTRUCTURE",
+        "PARTIALLY_OBSERVED"
+      ],
+      "previousAssessmentId": "21bdd56e-15b1-487e-b470-9ddf3838e9c6",
+      "reason": "MX/A/DMARC definitive NXDOMAIN; degraded only by TXT ECANCELLED. Definitive absence, not an unavailable observation."
+    },
+    {
+      "position": 24,
+      "canonicalHostname": "092088.xyz",
+      "registrableDomain": "092088.xyz",
+      "dnsStatus": "ok",
+      "hasMx": true,
+      "outcomes": [
+        "MAIL_INFRASTRUCTURE_PRESENT"
+      ],
+      "previousAssessmentId": "f2d34412-23dd-4eb6-88d0-8618eb9530d3",
+      "reason": "Definitive DNS success (valid MX/A); any ENODATA/ENOTFOUND records are definitive absence, not transient failure."
+    }
+  ],
+  "executionPlan": {
+    "mechanism": "Existing Phase 6I operator-input campaign path: npm run verify:intel:batch -- --db <canonical> --input-file <frozen input> --limit <count> --execute --json",
+    "inputFile": {
+      "path": "ops/phase-6l1/reassessment-input.txt",
+      "absolutePath": "/home/hasan/flux/dess/ops/phase-6l1/reassessment-input.txt",
+      "sha256": "bfe46d6c1b532707f8331f7c559e29f76e7168888f985b1af9feaebac46c7fec",
+      "bytes": 257,
+      "domainCount": 10
+    },
+    "concurrency": 2,
+    "concurrencySource": "DEFAULT_CAMPAIGN_CONCURRENCY (the CLI exposes no concurrency override)",
+    "smtp": "Structurally disabled by the batch runner (smtpProbe:false); no SMTP entry point is used.",
+    "sourceSync": "None. Operator-input campaign; no source snapshot is read or created.",
+    "retryPolicy": "One attempt per frozen item; the runner never retries automatically. --retry-failed and --force-reassess are not used.",
+    "freshnessPolicy": "The existing 24 h reuse rule remains active. All ten prior assessments are approximately 263 h old, so no item is eligible for SKIPPED_FRESH.",
+    "databaseBoundary": "Only src/core/data/dess.sqlite is used. dist/src/core/data/dess.sqlite is neither opened nor migrated.",
+    "writeBoundary": "Only assessment_campaigns, assessment_campaign_items and append-only domain_assessments (classification_state NOT_CLASSIFIED) are written."
+  },
+  "reproduction": {
+    "manifestFingerprintAlgorithm": "SHA-256 over UTF-8 of a stable JSON serialization (object keys recursively sorted, array order preserved) of this manifest with the manifestSha256 field removed.",
+    "inputFileDerivation": "Sorted unique canonical hostnames of the selected candidates, one per line, LF, final newline.",
+    "verification": "Re-run selectionSql read-only against the pinned pre-execution database SHA-256; compare the ordered canonical hostnames, assessment IDs, component errors and timestamps to the candidates above; then recompute the manifest fingerprint."
+  },
+  "manifestSha256": "1a5f7f0a014005817077ffb8f39a74f9a57a39f9f0083452e5248d21d4fcba92"
+}

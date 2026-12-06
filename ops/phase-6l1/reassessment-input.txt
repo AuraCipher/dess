@@ -1,0 +1,10 @@
+000-webmail.myhome-server.de
+000000000000000000.dynv6.net
+000webmail.ddnss.de
+000webmail.ddnss.org
+000webmail.dyn-ip24.de
+000webmail.dyn.ddnss.de
+000webmail.dyn.home-webserver.de
+000webmail.dyndns.ddnss.de
+000webmail.dyndns1.de
+000webmail.home-webserver.de
