@@ -1,0 +1,178 @@
+{
+  "mode": "execute",
+  "execute": true,
+  "campaignId": "campaign-20261206084024284-2d1b188462d3",
+  "exitCode": 0,
+  "interrupted": false,
+  "retryResetItems": 0,
+  "selection": {
+    "origin": "OPERATOR_INPUT",
+    "availableCount": 10,
+    "selectedCount": 10,
+    "truncatedCount": 0,
+    "selectionLimit": 10,
+    "sourceIds": [
+      "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+    ],
+    "sourceSnapshotIds": [],
+    "inputFileSha256": "bfe46d6c1b532707f8331f7c559e29f76e7168888f985b1af9feaebac46c7fec",
+    "inputFilePath": "/home/hasan/flux/dess/ops/phase-6l1/reassessment-input.txt",
+    "inputFileBytes": 257,
+    "domain": null,
+    "sourceStatuses": [],
+    "sampleCandidates": [
+      {
+        "canonicalHostname": "000-webmail.myhome-server.de",
+        "registrableDomain": "myhome-server.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000000000000000000.dynv6.net",
+        "registrableDomain": "dynv6.net",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.ddnss.de",
+        "registrableDomain": "ddnss.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.ddnss.org",
+        "registrableDomain": "ddnss.org",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyn-ip24.de",
+        "registrableDomain": "dyn-ip24.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyn.ddnss.de",
+        "registrableDomain": "ddnss.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyn.home-webserver.de",
+        "registrableDomain": "home-webserver.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyndns.ddnss.de",
+        "registrableDomain": "ddnss.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.dyndns1.de",
+        "registrableDomain": "dyndns1.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      },
+      {
+        "canonicalHostname": "000webmail.home-webserver.de",
+        "registrableDomain": "home-webserver.de",
+        "sourceIds": [
+          "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+        ],
+        "sourceSnapshotIds": [],
+        "lineageState": "UNKNOWN"
+      }
+    ],
+    "sampleCandidatesTruncated": 0
+  },
+  "operatorFile": {
+    "filePath": "/home/hasan/flux/dess/ops/phase-6l1/reassessment-input.txt",
+    "fileBytes": 257,
+    "fileSha256": "bfe46d6c1b532707f8331f7c559e29f76e7168888f985b1af9feaebac46c7fec",
+    "format": "PLAIN_TEXT",
+    "stats": {
+      "totalRecordsDetected": 10,
+      "validDomainRecords": 10,
+      "validEmailRecords": 0,
+      "uniqueCandidateDomains": 10,
+      "duplicateDomainRecords": 0,
+      "duplicateEmailRecords": 0,
+      "emailDerivedCandidateDomains": 0,
+      "invalidRecords": 0,
+      "unsupportedRecords": 0,
+      "rejectedIpLiterals": 0,
+      "rejectedUrls": 0,
+      "rejectedWildcards": 0,
+      "rejectedPublicSuffixes": 0,
+      "rejectedRecords": 0,
+      "blankLines": 1,
+      "commentLines": 0,
+      "oversizedRecords": 0,
+      "errorDetailsTruncated": false
+    }
+  },
+  "report": {
+    "fatalErrorCode": null,
+    "recoveredClaims": 0,
+    "attempted": 10,
+    "completed": 10,
+    "failed": 0,
+    "skippedFresh": 0,
+    "assessmentsPersisted": 10
+  },
+  "progress": {
+    "campaignId": "campaign-20261206084024284-2d1b188462d3",
+    "origin": "OPERATOR_INPUT",
+    "status": "COMPLETED",
+    "sourceIds": [
+      "OPERATOR_PROVIDED_CANDIDATE_INPUT"
+    ],
+    "sourceSnapshotIds": [],
+    "totalItems": 10,
+    "pending": 0,
+    "inProgress": 0,
+    "completed": 10,
+    "failed": 0,
+    "skippedFresh": 0,
+    "activeLeases": 0,
+    "expiredLeases": 0,
+    "retryGeneration": 0,
+    "forceReassess": false,
+    "elapsedMs": 2465,
+    "latestFailureCode": null,
+    "createdAt": 1796546424284,
+    "startedAt": 1796546424328,
+    "pausedAt": null,
+    "completedAt": 1796546426793,
+    "updatedAt": 1796546426793
+  }
+}

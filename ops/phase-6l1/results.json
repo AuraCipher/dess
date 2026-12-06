@@ -1,0 +1,873 @@
+{
+  "artifactVersion": "dess-phase-6l1-results/1",
+  "phase": "6L.1",
+  "generatedAt": 1796546598525,
+  "generatedAtIso": "2026-12-06T08:43:18.525Z",
+  "manifest": {
+    "path": "ops/phase-6l1/manifest.json",
+    "sha256": "1a5f7f0a014005817077ffb8f39a74f9a57a39f9f0083452e5248d21d4fcba92",
+    "candidateCount": 10
+  },
+  "originalCampaignId": "campaign-20261125093450476-7d006c00b9d1",
+  "reassessmentCampaignId": "campaign-20261206084024284-2d1b188462d3",
+  "inputFile": {
+    "path": "ops/phase-6l1/reassessment-input.txt",
+    "absolutePath": "/home/hasan/flux/dess/ops/phase-6l1/reassessment-input.txt",
+    "sha256": "bfe46d6c1b532707f8331f7c559e29f76e7168888f985b1af9feaebac46c7fec",
+    "bytes": 257,
+    "domainCount": 10
+  },
+  "perDomain": [
+    {
+      "ordinal": 1,
+      "canonicalHostname": "000-webmail.myhome-server.de",
+      "previousAssessmentId": "4ad5781a-cc46-4300-9cd2-c1a001a2861b",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000-webmail.myhome-server.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000-webmail.myhome-server.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000-webmail.myhome-server.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000-webmail.myhome-server.de)"
+        ],
+        "observedAt": 1795599291424,
+        "observedAtIso": "2026-11-25T09:34:51.424Z",
+        "durationMs": 800
+      },
+      "current": {
+        "assessmentId": "2ca3e9fd-8589-42a9-a3da-5305d69b56b4",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000-webmail.myhome-server.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000-webmail.myhome-server.de)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000-webmail.myhome-server.de)"
+        ],
+        "observedAt": 1796546424332,
+        "observedAtIso": "2026-12-06T08:40:24.332Z",
+        "durationMs": 420,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000-webmail.myhome-server.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000-webmail.myhome-server.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000-webmail.myhome-server.de)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 2,
+      "canonicalHostname": "000000000000000000.dynv6.net",
+      "previousAssessmentId": "ceaa1798-d377-40ca-bc83-465ade9c20d4",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000000000000000000.dynv6.net)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000000000000000000.dynv6.net)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000000000000000000.dynv6.net)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000000000000000000.dynv6.net)"
+        ],
+        "observedAt": 1795599292228,
+        "observedAtIso": "2026-11-25T09:34:52.228Z",
+        "durationMs": 802
+      },
+      "current": {
+        "assessmentId": "7c7f1fc0-5a38-4daf-a621-5c5d7d76689e",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000000000000000000.dynv6.net)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000000000000000000.dynv6.net)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000000000000000000.dynv6.net)"
+        ],
+        "observedAt": 1796546424333,
+        "observedAtIso": "2026-12-06T08:40:24.333Z",
+        "durationMs": 432,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000000000000000000.dynv6.net)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000000000000000000.dynv6.net)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000000000000000000.dynv6.net)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 3,
+      "canonicalHostname": "000webmail.ddnss.de",
+      "previousAssessmentId": "7e73a900-a929-4bf2-850a-2e606941279b",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.ddnss.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.ddnss.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.ddnss.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.ddnss.de)"
+        ],
+        "observedAt": 1795599292234,
+        "observedAtIso": "2026-11-25T09:34:52.234Z",
+        "durationMs": 802
+      },
+      "current": {
+        "assessmentId": "936b1076-c46f-46f9-864a-cdd3f701b01a",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [
+          "15.204.230.53"
+        ],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.ddnss.de)",
+          "dmarc: ENOTFOUND: the queried name does not exist (queryTxt ENOTFOUND _dmarc.000webmail.ddnss.de)"
+        ],
+        "observedAt": 1796546424763,
+        "observedAtIso": "2026-12-06T08:40:24.763Z",
+        "durationMs": 407,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": true,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.ddnss.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENOTFOUND: the queried name does not exist (queryTxt ENOTFOUND _dmarc.000webmail.ddnss.de)"
+        ],
+        "aStatus": [],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 4,
+      "canonicalHostname": "000webmail.ddnss.org",
+      "previousAssessmentId": "fb53b15d-7436-4599-b15b-70c8e911fbea",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.ddnss.org)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.ddnss.org)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.ddnss.org)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.ddnss.org)"
+        ],
+        "observedAt": 1795599293034,
+        "observedAtIso": "2026-11-25T09:34:53.034Z",
+        "durationMs": 802
+      },
+      "current": {
+        "assessmentId": "4c7a4ff3-b74c-4184-8dcd-42315f3c7732",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.ddnss.org)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.ddnss.org)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.ddnss.org)"
+        ],
+        "observedAt": 1796546424767,
+        "observedAtIso": "2026-12-06T08:40:24.767Z",
+        "durationMs": 459,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.ddnss.org)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.ddnss.org)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.ddnss.org)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 5,
+      "canonicalHostname": "000webmail.dyn-ip24.de",
+      "previousAssessmentId": "847a70d9-8e1e-4d47-ac60-fcb8b11a6e0b",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyn-ip24.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyn-ip24.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyn-ip24.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyn-ip24.de)"
+        ],
+        "observedAt": 1795599293040,
+        "observedAtIso": "2026-11-25T09:34:53.040Z",
+        "durationMs": 803
+      },
+      "current": {
+        "assessmentId": "096add83-f3c7-4f2c-a764-1f126bb1ff09",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyn-ip24.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyn-ip24.de)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyn-ip24.de)"
+        ],
+        "observedAt": 1796546425174,
+        "observedAtIso": "2026-12-06T08:40:25.174Z",
+        "durationMs": 414,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyn-ip24.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyn-ip24.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyn-ip24.de)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 6,
+      "canonicalHostname": "000webmail.dyn.ddnss.de",
+      "previousAssessmentId": "c62f1874-6be1-4480-8834-a999e93191ee",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyn.ddnss.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyn.ddnss.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyn.ddnss.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyn.ddnss.de)"
+        ],
+        "observedAt": 1795599293841,
+        "observedAtIso": "2026-11-25T09:34:53.841Z",
+        "durationMs": 801
+      },
+      "current": {
+        "assessmentId": "12373ceb-2149-45c7-9746-490618f93d58",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyn.ddnss.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyn.ddnss.de)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyn.ddnss.de)"
+        ],
+        "observedAt": 1796546425230,
+        "observedAtIso": "2026-12-06T08:40:25.230Z",
+        "durationMs": 391,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyn.ddnss.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyn.ddnss.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyn.ddnss.de)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 7,
+      "canonicalHostname": "000webmail.dyn.home-webserver.de",
+      "previousAssessmentId": "12f6f44d-2ce0-47f8-ad46-3693d5b0453a",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyn.home-webserver.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyn.home-webserver.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyn.home-webserver.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyn.home-webserver.de)"
+        ],
+        "observedAt": 1795599293846,
+        "observedAtIso": "2026-11-25T09:34:53.846Z",
+        "durationMs": 802
+      },
+      "current": {
+        "assessmentId": "d13bd6c3-809f-4adf-a8bd-57c493e764cf",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyn.home-webserver.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyn.home-webserver.de)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyn.home-webserver.de)"
+        ],
+        "observedAt": 1796546425592,
+        "observedAtIso": "2026-12-06T08:40:25.592Z",
+        "durationMs": 395,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyn.home-webserver.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyn.home-webserver.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyn.home-webserver.de)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 8,
+      "canonicalHostname": "000webmail.dyndns.ddnss.de",
+      "previousAssessmentId": "e3f457af-da62-42fe-ab41-d2803429ea28",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyndns.ddnss.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyndns.ddnss.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyndns.ddnss.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns.ddnss.de)"
+        ],
+        "observedAt": 1795599294647,
+        "observedAtIso": "2026-11-25T09:34:54.647Z",
+        "durationMs": 801
+      },
+      "current": {
+        "assessmentId": "ead4a976-0699-447a-b09b-7fbd46e68665",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyndns.ddnss.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyndns.ddnss.de)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyndns.ddnss.de)"
+        ],
+        "observedAt": 1796546425622,
+        "observedAtIso": "2026-12-06T08:40:25.622Z",
+        "durationMs": 395,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyndns.ddnss.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.dyndns.ddnss.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyndns.ddnss.de)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 9,
+      "canonicalHostname": "000webmail.dyndns1.de",
+      "previousAssessmentId": "08641c31-0626-4e6d-a487-f63f8a951b94",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.dyndns1.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.dyndns1.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.dyndns1.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de)"
+        ],
+        "observedAt": 1795599294652,
+        "observedAtIso": "2026-11-25T09:34:54.652Z",
+        "durationMs": 800
+      },
+      "current": {
+        "assessmentId": "5ca8cadf-f1e7-4886-8bd9-d3d45a3c4348",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "degraded",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": null,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT",
+          "PARTIALLY_OBSERVED"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyndns1.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyndns1.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de)"
+        ],
+        "observedAt": 1796546425990,
+        "observedAtIso": "2026-12-06T08:40:25.990Z",
+        "durationMs": 801,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "DEGRADED (definitive valid MX; ancillary failure: dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de))",
+        "transientFailureResolved": true,
+        "stillTransient": true,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.dyndns1.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.dyndns1.de)"
+        ],
+        "recovery": "PARTIALLY_RECOVERED"
+      }
+    },
+    {
+      "ordinal": 10,
+      "canonicalHostname": "000webmail.home-webserver.de",
+      "previousAssessmentId": "4de639db-a203-44f6-b237-3fd5ab6e8a6b",
+      "previous": {
+        "dnsStatus": "unavailable",
+        "success": true,
+        "hasMx": null,
+        "nullMx": null,
+        "usedARecordFallback": false,
+        "mxHosts": [],
+        "aRecordIps": [],
+        "hasSpf": null,
+        "hasDmarc": null,
+        "outcomes": [
+          "DNS_UNAVAILABLE"
+        ],
+        "componentErrors": [
+          "mx: ECANCELLED: query timed out or was cancelled (queryMx ECANCELLED 000webmail.home-webserver.de)",
+          "a: ECANCELLED: query timed out or was cancelled (queryA ECANCELLED 000webmail.home-webserver.de)",
+          "txt: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED 000webmail.home-webserver.de)",
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.home-webserver.de)"
+        ],
+        "observedAt": 1795599295450,
+        "observedAtIso": "2026-11-25T09:34:55.450Z",
+        "durationMs": 801
+      },
+      "current": {
+        "assessmentId": "6352a9f4-cdd2-4195-abf4-c0cae43fb732",
+        "campaignItemStatus": "COMPLETED",
+        "attempts": 1,
+        "dnsStatus": "ok",
+        "success": true,
+        "hasMx": 1,
+        "nullMx": 0,
+        "usedARecordFallback": false,
+        "mxHosts": [
+          "email.chatgpt.org.uk"
+        ],
+        "aRecordIps": [],
+        "hasSpf": 0,
+        "hasDmarc": 0,
+        "primaryMxHost": "email.chatgpt.org.uk",
+        "primaryMxIp": "158.101.127.66",
+        "asnNumber": 31898,
+        "asnOrg": "Oracle Corporation",
+        "outcomes": [
+          "MAIL_INFRASTRUCTURE_PRESENT"
+        ],
+        "componentErrors": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.home-webserver.de)",
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.home-webserver.de)",
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.home-webserver.de)"
+        ],
+        "observedAt": 1796546426020,
+        "observedAtIso": "2026-12-06T08:40:26.020Z",
+        "durationMs": 452,
+        "classificationState": "NOT_CLASSIFIED",
+        "smtpOptIn": 0,
+        "smtpAttempted": 0
+      },
+      "comparison": {
+        "previousOutcome": "UNAVAILABLE (all four queries ECANCELLED; no definitive DNS evidence)",
+        "newOutcome": "OK (definitive valid MX)",
+        "transientFailureResolved": true,
+        "stillTransient": false,
+        "mxAvailability": true,
+        "aAvailability": false,
+        "txtAvailability": false,
+        "dmarcAvailability": false,
+        "txtStatus": [
+          "txt: ENODATA: the record type has no data (queryTxt ENODATA 000webmail.home-webserver.de)"
+        ],
+        "dmarcStatus": [
+          "dmarc: ENODATA: the record type has no data (queryTxt ENODATA _dmarc.000webmail.home-webserver.de)"
+        ],
+        "aStatus": [
+          "a: ENODATA: the record type has no data (queryA ENODATA 000webmail.home-webserver.de)"
+        ],
+        "recovery": "FULLY_RECOVERED"
+      }
+    }
+  ],
+  "recoveryCounts": {
+    "reassessed": 10,
+    "fullyRecovered": 9,
+    "partiallyRecovered": 1,
+    "stillDegraded": 0,
+    "stillUnavailable": 0,
+    "failed": 0,
+    "skipped": 0
+  },
+  "definitiveAbsenceVsInfrastructure": {
+    "note": "Reassessment success is infrastructure evidence only: a valid MX proves mail infrastructure is currently published. It does not prove the domain is disposable, abandoned, or safe to block. No classification, enforcement or restriction was created.",
+    "definitiveValidMxObserved": [
+      "000-webmail.myhome-server.de",
+      "000000000000000000.dynv6.net",
+      "000webmail.ddnss.de",
+      "000webmail.ddnss.org",
+      "000webmail.dyn-ip24.de",
+      "000webmail.dyn.ddnss.de",
+      "000webmail.dyn.home-webserver.de",
+      "000webmail.dyndns.ddnss.de",
+      "000webmail.home-webserver.de"
+    ],
+    "infrastructureFailuresRemaining": [
+      {
+        "host": "000webmail.dyndns1.de",
+        "errors": [
+          "dmarc: ECANCELLED: query timed out or was cancelled (queryTxt ECANCELLED _dmarc.000webmail.dyndns1.de)"
+        ]
+      }
+    ]
+  }
+}
