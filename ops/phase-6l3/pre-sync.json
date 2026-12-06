@@ -1,0 +1,156 @@
+{
+  "phase": "6L.3",
+  "auditVersion": "dess-phase6l3-sourcec-refresh-pre-sync-v1",
+  "capturedAt": "2026-12-06T09:26:05Z",
+  "database": {
+    "path": "/home/hasan/flux/dess/src/core/data/dess.sqlite",
+    "sha256": "fa3584f07570e98bf64e70a99d90e0b5737185cd0045ae893ed38233997810ef",
+    "bytes": 4608000,
+    "integrityCheck": [
+      {
+        "integrity_check": "ok"
+      }
+    ],
+    "quickCheck": [
+      {
+        "quick_check": "ok"
+      }
+    ],
+    "foreignKeyViolations": [],
+    "tableCount": 16,
+    "tables": [
+      "allowed_domains",
+      "assessment_campaign_items",
+      "assessment_campaigns",
+      "blocked_domains",
+      "blocked_mx_hosts",
+      "blocked_mx_ips",
+      "domain_assessments",
+      "domain_intelligence",
+      "intelligence_source_syncs",
+      "intelligence_sources",
+      "source_domain_evidence",
+      "source_snapshots",
+      "temporary_restrictions",
+      "velocity_domain_observations",
+      "velocity_mxip_observations",
+      "verification_logs"
+    ],
+    "indexCount": 23,
+    "tableCounts": {
+      "source_snapshots": 2,
+      "intelligence_source_syncs": 0,
+      "source_domain_evidence": 15222,
+      "current_source_domain_evidence": 15222,
+      "assessment_campaigns": 2,
+      "assessment_campaign_items": 35,
+      "domain_assessments": 35,
+      "blocked_domains": 0,
+      "allowed_domains": 0,
+      "blocked_mx_hosts": 0,
+      "blocked_mx_ips": 0,
+      "temporary_restrictions": 0,
+      "verification_logs": 0,
+      "velocity_domain_observations": 0,
+      "velocity_mxip_observations": 0,
+      "domain_intelligence": 0
+    }
+  },
+  "sourceC": {
+    "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+    "sourceId": "DESS-SRC-003",
+    "retrievedAt": 1795599199795,
+    "sourceGeneratedAt": null,
+    "validationState": "validated",
+    "activated": true,
+    "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+    "artifactBytes": 151733,
+    "parsedCount": 10455,
+    "acceptedCount": 10455,
+    "rejectedCount": 0,
+    "duplicateCount": 0,
+    "parserVersion": "sourcec-conf/1",
+    "importerVersion": "dess-intel-import/1",
+    "currentRows": 10455,
+    "historicalRows": 10455,
+    "kinds": {
+      "root_domain": 9456,
+      "exact_host": 999
+    },
+    "distinctHostnames": 10455,
+    "distinctRegistrableDomains": 9519,
+    "lineage": [
+      "POTENTIAL_CORRELATION"
+    ],
+    "qualification": "SUPPORTING_ONLY",
+    "role": "SUPPORTING_ONLY_FEED",
+    "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+    "enforcementEligibility": "INELIGIBLE",
+    "normalization": {
+      "invalidRows": 0,
+      "nonCanonicalRows": 0,
+      "metadataMismatchRows": 0,
+      "duplicateHostnameGroups": 0,
+      "scopeConflicts": 0,
+      "sourceFirstSeenRows": 0,
+      "sourceLastSeenRows": 0
+    },
+    "composition": {
+      "exactHostRegistrableClusters": 63,
+      "exactClusterDistribution": {
+        "singletons": 22,
+        "twoToNine": 20,
+        "tenToNinetyNine": 20,
+        "hundredPlus": 1
+      },
+      "rootDomainsWithExactChildren": 0,
+      "exactRegistrableDomainsWithoutRootEntry": 63
+    },
+    "freshness": {
+      "state": "STALE",
+      "ageHours": 263.57,
+      "windowHours": 72
+    }
+  },
+  "fakeFilter": {
+    "snapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+    "retrievedAt": 1795599176795,
+    "sourceGeneratedAt": 1795564974,
+    "validationState": "validated",
+    "activated": true,
+    "artifactSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+    "artifactBytes": 639224,
+    "parsedCount": 4767,
+    "acceptedCount": 4767,
+    "rejectedCount": 0,
+    "duplicateCount": 0,
+    "currentRows": 4767,
+    "totalRows": 4767,
+    "kinds": {
+      "root_domain": 4084,
+      "exact_host": 683
+    }
+  },
+  "assessments": {
+    "totalRows": 35,
+    "distinctHostnames": 25,
+    "inCurrentPool": 25,
+    "inCurrentPoolKinds": {
+      "root_domain": 13,
+      "exact_host": 12
+    },
+    "classificationStates": [
+      {
+        "classification_state": "NOT_CLASSIFIED",
+        "n": 35
+      }
+    ]
+  },
+  "eligibility": {
+    "currentPool": 10455,
+    "previouslyAssessedExcluded": 25,
+    "scopeAll": 10430,
+    "scopeRootDomain": 9443,
+    "scopeExactHost": 987
+  }
+}

@@ -1,0 +1,456 @@
+{
+  "phase": "6L.3",
+  "auditVersion": "dess-phase6l3-sourcec-refresh-audit-v1",
+  "generatedAt": "2026-12-06T09:29:40.543Z",
+  "database": {
+    "path": "/home/hasan/flux/dess/src/core/data/dess.sqlite",
+    "sha256": "071f71ae7832253fe967b0a9de57c27acb3510f988bc8bda4d0f76a478b0bc3e",
+    "bytes": 4632576,
+    "integrityCheck": [
+      {
+        "integrity_check": "ok"
+      }
+    ],
+    "quickCheck": [
+      {
+        "quick_check": "ok"
+      }
+    ],
+    "foreignKeyViolations": [],
+    "tableCount": 17,
+    "tables": [
+      "allowed_domains",
+      "assessment_campaign_items",
+      "assessment_campaigns",
+      "blocked_domains",
+      "blocked_mx_hosts",
+      "blocked_mx_ips",
+      "domain_assessments",
+      "domain_intelligence",
+      "intelligence_source_syncs",
+      "intelligence_sources",
+      "source_domain_evidence",
+      "source_snapshots",
+      "sqlite_sequence",
+      "temporary_restrictions",
+      "velocity_domain_observations",
+      "velocity_mxip_observations",
+      "verification_logs"
+    ],
+    "indexCount": 23,
+    "tableCounts": {
+      "allowed_domains": 0,
+      "assessment_campaign_items": 35,
+      "assessment_campaigns": 2,
+      "blocked_domains": 0,
+      "blocked_mx_hosts": 0,
+      "blocked_mx_ips": 0,
+      "domain_assessments": 35,
+      "domain_intelligence": 0,
+      "intelligence_source_syncs": 0,
+      "intelligence_sources": 0,
+      "source_domain_evidence": 15291,
+      "source_snapshots": 3,
+      "sqlite_sequence": 0,
+      "temporary_restrictions": 0,
+      "velocity_domain_observations": 0,
+      "velocity_mxip_observations": 0,
+      "verification_logs": 0
+    }
+  },
+  "snapshots": {
+    "all": [
+      {
+        "snapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+        "sourceId": "DESS-SRC-002",
+        "retrievedAt": 1795599176795,
+        "sourceGeneratedAt": 1795564974,
+        "validationState": "validated",
+        "activated": 1,
+        "artifactSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+        "artifactBytes": 639224,
+        "parsedCount": 4767,
+        "acceptedCount": 4767,
+        "rejectedCount": 0,
+        "duplicateCount": 0,
+        "parserVersion": "fakefilter-json-v2/1",
+        "importerVersion": "dess-intel-import/1",
+        "diagnostics": null
+      },
+      {
+        "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+        "sourceId": "DESS-SRC-003",
+        "retrievedAt": 1795599199795,
+        "sourceGeneratedAt": null,
+        "validationState": "validated",
+        "activated": 0,
+        "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+        "artifactBytes": 151733,
+        "parsedCount": 10455,
+        "acceptedCount": 10455,
+        "rejectedCount": 0,
+        "duplicateCount": 0,
+        "parserVersion": "sourcec-conf/1",
+        "importerVersion": "dess-intel-import/1",
+        "diagnostics": null
+      },
+      {
+        "snapshotId": "f47cedb9-b0cf-46cb-a103-eb197c4db590",
+        "sourceId": "DESS-SRC-003",
+        "retrievedAt": 1796549205786,
+        "sourceGeneratedAt": null,
+        "validationState": "validated",
+        "activated": 1,
+        "artifactSha256": "c153227829a341b89889434e44ef9a0e3e14bf068056606644db6efda245d94e",
+        "artifactBytes": 152778,
+        "parsedCount": 10520,
+        "acceptedCount": 10520,
+        "rejectedCount": 0,
+        "duplicateCount": 0,
+        "parserVersion": "sourcec-conf/1",
+        "importerVersion": "dess-intel-import/1",
+        "diagnostics": null
+      }
+    ],
+    "previousSourceC": {
+      "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+      "sourceId": "DESS-SRC-003",
+      "retrievedAt": 1795599199795,
+      "sourceGeneratedAt": null,
+      "validationState": "validated",
+      "activated": 0,
+      "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+      "artifactBytes": 151733,
+      "parsedCount": 10455,
+      "acceptedCount": 10455,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "parserVersion": "sourcec-conf/1",
+      "importerVersion": "dess-intel-import/1",
+      "diagnostics": null
+    },
+    "activeSourceC": {
+      "snapshotId": "f47cedb9-b0cf-46cb-a103-eb197c4db590",
+      "sourceId": "DESS-SRC-003",
+      "retrievedAt": 1796549205786,
+      "sourceGeneratedAt": null,
+      "validationState": "validated",
+      "activated": 1,
+      "artifactSha256": "c153227829a341b89889434e44ef9a0e3e14bf068056606644db6efda245d94e",
+      "artifactBytes": 152778,
+      "parsedCount": 10520,
+      "acceptedCount": 10520,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "parserVersion": "sourcec-conf/1",
+      "importerVersion": "dess-intel-import/1",
+      "diagnostics": null
+    },
+    "activeFakeFilter": {
+      "snapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+      "sourceId": "DESS-SRC-002",
+      "retrievedAt": 1795599176795,
+      "sourceGeneratedAt": 1795564974,
+      "validationState": "validated",
+      "activated": 1,
+      "artifactSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+      "artifactBytes": 639224,
+      "parsedCount": 4767,
+      "acceptedCount": 4767,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "parserVersion": "fakefilter-json-v2/1",
+      "importerVersion": "dess-intel-import/1",
+      "diagnostics": null
+    },
+    "timestampSemantics": {
+      "snapshotHasCreatedAtColumn": false,
+      "snapshotTimestampField": "retrieved_at",
+      "publisherTimestampAvailable": false,
+      "perDomainSourceTimestampsAvailable": false,
+      "dessEvidenceObservationFields": [
+        "dess_first_observed",
+        "dess_last_observed"
+      ]
+    }
+  },
+  "sourceC": {
+    "descriptor": {
+      "sourceId": "DESS-SRC-003",
+      "name": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+      "qualification": "SUPPORTING_ONLY",
+      "role": "SUPPORTING_ONLY_FEED",
+      "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+      "enforcementEligibility": "INELIGIBLE",
+      "lineage": [
+        "IS the former martenson/disposable-email-domains repository (verified GitHub repository transfer) — the old URL maps to DESS-SRC-003 forever and never becomes a separate identity.",
+        "Itself an upstream of DESS-SRC-001 (10,227 domains attributed to the martenson blocklist URL; measured A∩C = 10,256/10,299).",
+        "Now also runs its own fetchers (yopmail, noopmail, generator.email, temp-mail.io, …) sharing crawler ecosystems with FakeFilter-monitored provider sites.",
+        "README honesty note: entries are historical/supporting evidence — historical drift is admitted and no per-domain timestamps exist."
+      ],
+      "independenceAssessments": [
+        {
+          "otherSourceId": "DESS-SRC-002",
+          "state": "POTENTIAL_CORRELATION",
+          "basis": "Methodologically independent pipeline (community submissions + PSL validation + own fetchers) vs. FakeFilter provider monitoring, but a measured 1,599-domain (38.7%) overlap exists through shared generator-site ecosystems; full independence cannot be established from public feeds alone."
+        }
+      ]
+    },
+    "currentRows": 10520,
+    "historicalRows": 4,
+    "kinds": {
+      "root_domain": 9521,
+      "exact_host": 999
+    },
+    "distinctHostnames": 10520,
+    "distinctRegistrableDomains": 9584,
+    "lineage": [
+      "POTENTIAL_CORRELATION"
+    ],
+    "addedCount": 69,
+    "removedCount": 4,
+    "continuingCount": 10451,
+    "addedKinds": {
+      "root_domain": 69,
+      "exact_host": 0
+    },
+    "removedKinds": {
+      "root_domain": 4,
+      "exact_host": 0
+    },
+    "addedHostnames": [
+      "9911000.xyz",
+      "aixel.site",
+      "anajak.app",
+      "beadtumblerowskip.lol",
+      "boxmail1.name",
+      "brassblink.lol",
+      "brassdovetail.lol",
+      "brassrill.lol",
+      "bronzeskimstrike.lol",
+      "chaffjinkjunctionhens.lol",
+      "clubwarp.top",
+      "datatransfer.site",
+      "dcodesign.com",
+      "disha-cre.shop",
+      "dowelquiverpaydown.lol",
+      "downminglecablecupboard.lol",
+      "ebbpistonmossrows.xyz",
+      "epaiy.com",
+      "geminicode.shop",
+      "glassbrink.lol",
+      "gotypes.com",
+      "haotunel.com",
+      "hasan-ytwg.shop",
+      "hottmat.info",
+      "huixue8.vip",
+      "iclo1d.kr",
+      "jaber-yytwuq.shop",
+      "jobkeeping.com",
+      "jovirahabit.lol",
+      "kelomo.site",
+      "kimgmail.online",
+      "kryptixbrowser.com",
+      "kylixmere.lol",
+      "lazago.com",
+      "linuzer.com",
+      "lyreglide.lol",
+      "mailtmp.me",
+      "mastmember.com.tr",
+      "mastmember.site",
+      "mikelsonmail.site",
+      "newagent.us",
+      "nudinar.net",
+      "ochrepair.lol",
+      "onlyu.link",
+      "openwaveo.online",
+      "pectindippinkfoothills.lol",
+      "pheonixshop.store",
+      "quillrelay.lol",
+      "rael.cc",
+      "raelkorea.com",
+      "reteme.online",
+      "riko.my",
+      "ripelane.com",
+      "socketfeintbrassgallery.lol",
+      "stripesway.lol",
+      "studperchpocketfill.lol",
+      "talondartoutfitshelf.lol",
+      "tasselnudge.xyz",
+      "tasselsway.lol",
+      "thenovagroup.site",
+      "tinyr.click",
+      "vipaccfb.cc",
+      "virellonotes.lol",
+      "vireonacreradiolog.xyz",
+      "welaclean.com",
+      "xiaolone.com",
+      "ycalstore.com",
+      "zavmecor.site",
+      "zubika.site"
+    ],
+    "removedHostnames": [
+      "21cn.com",
+      "99.com",
+      "hola.org",
+      "sify.com"
+    ],
+    "observationTimestamps": {
+      "newRowsObservedAt": 1796549205786,
+      "addedRows": 69,
+      "continuingRows": 10451,
+      "withdrawnRows": 4
+    },
+    "normalization": {
+      "invalidRows": [],
+      "nonCanonicalRows": [],
+      "metadataMismatchRows": [],
+      "duplicateHostnameGroups": [],
+      "scopeConflicts": [],
+      "sourceFirstSeenRows": 0,
+      "sourceLastSeenRows": 0
+    },
+    "composition": {
+      "exactHostRegistrableClusters": 63,
+      "exactClusterDistribution": {
+        "singletons": 22,
+        "twoToNine": 20,
+        "tenToNinetyNine": 20,
+        "hundredPlus": 1
+      },
+      "topExactClusters": [
+        [
+          "dynv6.net",
+          338
+        ],
+        [
+          "fr.nf",
+          77
+        ],
+        [
+          "eu.cc",
+          72
+        ],
+        [
+          "cc.cd",
+          42
+        ],
+        [
+          "pp.ua",
+          29
+        ],
+        [
+          "ccwu.cc",
+          27
+        ],
+        [
+          "loseyourip.com",
+          25
+        ],
+        [
+          "ooguy.com",
+          25
+        ],
+        [
+          "mywire.org",
+          24
+        ],
+        [
+          "camdvr.org",
+          23
+        ],
+        [
+          "dpdns.org",
+          23
+        ],
+        [
+          "ddnsfree.com",
+          21
+        ]
+      ],
+      "rootDomainsWithExactChildren": 0,
+      "exactRegistrableDomainsWithoutRootEntry": 63
+    }
+  },
+  "fakeFilter": {
+    "snapshot": {
+      "snapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+      "sourceId": "DESS-SRC-002",
+      "retrievedAt": 1795599176795,
+      "sourceGeneratedAt": 1795564974,
+      "validationState": "validated",
+      "activated": 1,
+      "artifactSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+      "artifactBytes": 639224,
+      "parsedCount": 4767,
+      "acceptedCount": 4767,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "parserVersion": "fakefilter-json-v2/1",
+      "importerVersion": "dess-intel-import/1",
+      "diagnostics": null
+    },
+    "freshness": {
+      "sourceId": "DESS-SRC-002",
+      "state": "STALE",
+      "lastAttemptedAt": 1795599176795,
+      "lastSuccessAt": 1795599176795,
+      "lastGoodAgeMs": 950203747,
+      "lastGoodSnapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+      "lastGoodSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+      "lastAttemptFailed": false
+    },
+    "currentRows": 4767,
+    "totalRows": 4767,
+    "kinds": {
+      "root_domain": 4084,
+      "exact_host": 683
+    },
+    "descriptor": {
+      "qualification": "QUALIFIED",
+      "role": "PRIMARY_EVIDENCE_FEED",
+      "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+      "enforcementEligibility": "INELIGIBLE"
+    }
+  },
+  "assessments": {
+    "totalRows": 35,
+    "distinctHostnames": 25,
+    "classificationStates": [
+      {
+        "classification_state": "NOT_CLASSIFIED",
+        "n": 35
+      }
+    ],
+    "inNewPool": 25,
+    "notInNewPool": [],
+    "inNewPoolKinds": {
+      "root_domain": 13,
+      "exact_host": 12
+    }
+  },
+  "eligibility": {
+    "currentPool": 10520,
+    "previouslyAssessedExcluded": 25,
+    "scopeAll": 10495,
+    "scopeRootDomain": 9508,
+    "scopeExactHost": 987
+  },
+  "freshness": {
+    "state": "FRESH",
+    "activeSnapshotAgeMs": 174756,
+    "activeSnapshotAgeHours": 0.05,
+    "windowHours": 72,
+    "lastAttemptedAt": 1796549205786,
+    "lastSuccessAt": 1796549205786
+  },
+  "nonCandidateTableCounts": {
+    "blocked_domains": 0,
+    "allowed_domains": 0,
+    "temporary_restrictions": 0,
+    "verification_logs": 0,
+    "velocity_domain_observations": 0,
+    "velocity_mxip_observations": 0,
+    "domain_intelligence": 0
+  }
+}
