@@ -1,0 +1,202 @@
+{
+  "phase": "6L.3.1",
+  "auditVersion": "dess-phase6l31-sourcec-refresh-pre-sync-v1",
+  "capturedAt": "2026-12-11T16:24:53.975Z",
+  "database": {
+    "path": "/home/hasan/flux/dess/src/core/data/dess.sqlite",
+    "sha256": "071f71ae7832253fe967b0a9de57c27acb3510f988bc8bda4d0f76a478b0bc3e",
+    "bytes": 4632576,
+    "integrityCheck": [
+      {
+        "integrity_check": "ok"
+      }
+    ],
+    "quickCheck": [
+      {
+        "quick_check": "ok"
+      }
+    ],
+    "foreignKeyViolations": [],
+    "tableCount": 17,
+    "userTableCount": 16,
+    "userIndexCount": 23,
+    "tableCounts": {
+      "allowed_domains": 0,
+      "assessment_campaign_items": 35,
+      "assessment_campaigns": 2,
+      "blocked_domains": 0,
+      "blocked_mx_hosts": 0,
+      "blocked_mx_ips": 0,
+      "domain_assessments": 35,
+      "domain_intelligence": 0,
+      "intelligence_source_syncs": 0,
+      "intelligence_sources": 0,
+      "source_domain_evidence": 15291,
+      "source_snapshots": 3,
+      "temporary_restrictions": 0,
+      "velocity_domain_observations": 0,
+      "velocity_mxip_observations": 0,
+      "verification_logs": 0
+    }
+  },
+  "freshnessPolicy": {
+    "windowHours": 72,
+    "basis": "most recent successful (activated) retrieval"
+  },
+  "sourceC": {
+    "sourceId": "DESS-SRC-003",
+    "activeSnapshot": {
+      "snapshotId": "f47cedb9-b0cf-46cb-a103-eb197c4db590",
+      "sourceId": "DESS-SRC-003",
+      "retrievedAt": 1796549205786,
+      "validationState": "validated",
+      "artifactSha256": "c153227829a341b89889434e44ef9a0e3e14bf068056606644db6efda245d94e",
+      "artifactBytes": 152778,
+      "parsedCount": 10520,
+      "acceptedCount": 10520,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "sourceGeneratedAt": null,
+      "parserVersion": "sourcec-conf/1",
+      "importerVersion": "dess-intel-import/1",
+      "diagnostics": null,
+      "activated": true
+    },
+    "snapshots": [
+      {
+        "snapshotId": "f47cedb9-b0cf-46cb-a103-eb197c4db590",
+        "sourceId": "DESS-SRC-003",
+        "retrievedAt": 1796549205786,
+        "validationState": "validated",
+        "artifactSha256": "c153227829a341b89889434e44ef9a0e3e14bf068056606644db6efda245d94e",
+        "artifactBytes": 152778,
+        "parsedCount": 10520,
+        "acceptedCount": 10520,
+        "rejectedCount": 0,
+        "duplicateCount": 0,
+        "sourceGeneratedAt": null,
+        "parserVersion": "sourcec-conf/1",
+        "importerVersion": "dess-intel-import/1",
+        "diagnostics": null,
+        "activated": true
+      },
+      {
+        "snapshotId": "6a0cd01d-4e22-4b67-b93e-569d427b0935",
+        "sourceId": "DESS-SRC-003",
+        "retrievedAt": 1795599199795,
+        "validationState": "validated",
+        "artifactSha256": "00c87dbccd3c77e54d37d6d8e133e97647d98e60f37038c70ad6f9673de3a575",
+        "artifactBytes": 151733,
+        "parsedCount": 10455,
+        "acceptedCount": 10455,
+        "rejectedCount": 0,
+        "duplicateCount": 0,
+        "sourceGeneratedAt": null,
+        "parserVersion": "sourcec-conf/1",
+        "importerVersion": "dess-intel-import/1",
+        "diagnostics": null,
+        "activated": false
+      }
+    ],
+    "freshness": {
+      "sourceId": "DESS-SRC-003",
+      "name": "disposable-email-domains blocklist (disposable_email_blocklist.conf)",
+      "role": "SUPPORTING_ONLY_FEED",
+      "qualification": "SUPPORTING_ONLY",
+      "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+      "enforcementEligibility": "INELIGIBLE",
+      "independenceState": "POTENTIAL_CORRELATION",
+      "state": "STALE",
+      "lastAttemptedAt": 1796549205786,
+      "lastSuccessAt": 1796549205786,
+      "lastGoodAgeMs": 457088189,
+      "lastGoodAgeHours": 127,
+      "lastGoodSnapshotId": "f47cedb9-b0cf-46cb-a103-eb197c4db590",
+      "lastGoodSha256": "c153227829a341b89889434e44ef9a0e3e14bf068056606644db6efda245d94e",
+      "lastAttemptFailed": false,
+      "lastGoodAvailable": true,
+      "currentEntryCount": 10520,
+      "lastFailure": null
+    },
+    "currentRows": 10520,
+    "withdrawnRows": 4,
+    "kinds": {
+      "root_domain": 9521,
+      "exact_host": 999
+    },
+    "distinctHostnames": 10520,
+    "distinctRegistrableDomains": 9584,
+    "lineageStates": [
+      {
+        "lineage_state": "POTENTIAL_CORRELATION"
+      }
+    ],
+    "sourceFirstSeenRows": 0,
+    "sourceLastSeenRows": 0
+  },
+  "fakeFilter": {
+    "sourceId": "DESS-SRC-002",
+    "activeSnapshot": {
+      "snapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+      "sourceId": "DESS-SRC-002",
+      "retrievedAt": 1795599176795,
+      "validationState": "validated",
+      "artifactSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+      "artifactBytes": 639224,
+      "parsedCount": 4767,
+      "acceptedCount": 4767,
+      "rejectedCount": 0,
+      "duplicateCount": 0,
+      "sourceGeneratedAt": 1795564974,
+      "parserVersion": "fakefilter-json-v2/1",
+      "importerVersion": "dess-intel-import/1",
+      "diagnostics": null,
+      "activated": true
+    },
+    "status": {
+      "sourceId": "DESS-SRC-002",
+      "name": "FakeFilter (offline JSON v2 artifact)",
+      "role": "PRIMARY_EVIDENCE_FEED",
+      "qualification": "QUALIFIED",
+      "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+      "enforcementEligibility": "INELIGIBLE",
+      "independenceState": "POTENTIAL_CORRELATION",
+      "state": "STALE",
+      "lastAttemptedAt": 1795599176795,
+      "lastSuccessAt": 1795599176795,
+      "lastGoodAgeMs": 1407117180,
+      "lastGoodAgeHours": 390.9,
+      "lastGoodSnapshotId": "50b2bac1-4701-4eb5-a19e-cc80fce66236",
+      "lastGoodSha256": "82b4f7d99b365c2b9f464b4f435f15443933adfaced4bc1707c4ea2709390a3e",
+      "lastAttemptFailed": false,
+      "lastGoodAvailable": true,
+      "currentEntryCount": 4767,
+      "lastFailure": null
+    },
+    "currentRows": 4767,
+    "totalRows": 4767
+  },
+  "assessments": {
+    "totalRows": 35,
+    "distinctHostnames": 25,
+    "inCurrentPool": 25,
+    "inCurrentPoolKinds": {
+      "root_domain": 13,
+      "exact_host": 12
+    },
+    "classificationStates": [
+      {
+        "classification_state": "NOT_CLASSIFIED",
+        "n": 35
+      }
+    ]
+  },
+  "eligibility": {
+    "policy": "dess-sample-eligibility-v1",
+    "currentPool": 10520,
+    "previouslyAssessedExcluded": 25,
+    "scopeAll": 10495,
+    "scopeRootDomain": 9508,
+    "scopeExactHost": 987
+  }
+}

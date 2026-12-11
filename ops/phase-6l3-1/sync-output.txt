@@ -1,0 +1,32 @@
+
+> dess-email-shield@0.1.0 sync:intel
+> tsx scripts/sync-intelligence.ts --db /home/hasan/flux/dess/src/core/data/dess.sqlite --source sourcec --json
+
+{
+  "databasePath": "/home/hasan/flux/dess/src/core/data/dess.sqlite",
+  "results": [
+    {
+      "sourceId": "DESS-SRC-003",
+      "ok": true,
+      "status": "imported",
+      "dryRun": false,
+      "stats": {
+        "parsedCount": 11098,
+        "acceptedCount": 11098,
+        "rejectedCount": 0,
+        "duplicateCount": 0,
+        "previousActiveCount": 10520,
+        "removedCount": 2,
+        "addedCount": 580,
+        "continuingCount": 10518
+      },
+      "warnings": [],
+      "snapshotId": "9b67e30c-c0d9-4242-911f-105b13039f30",
+      "artifactSha256": "24c56d590a66d26d31210c65c1ba91a0fcde04834a0e3c067fe2d8aac869a5df",
+      "artifactBytes": 161845,
+      "errorCode": null,
+      "errorMessage": null
+    }
+  ],
+  "locked": []
+}
