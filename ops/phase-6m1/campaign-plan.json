@@ -1,0 +1,836 @@
+{
+  "schemaVersion": "dess-phase-6m1-campaign-plan-v1",
+  "phase": "6M.1",
+  "generatedAt": "2026-12-11T17:19:53.718Z",
+  "preparationOnly": true,
+  "preflight": {
+    "recordedFromOperatorPreflight": true,
+    "branch": "main",
+    "head": "8ab511c0b9b43b0dd7416b126fec134789b94cc1",
+    "upstream": "origin/main",
+    "ahead": 39,
+    "behind": 0,
+    "aheadBehindComputedWithoutFetching": true,
+    "remoteCount": 1,
+    "remote": "origin https://github.com/AuraCipher/dess.git",
+    "workingTreeClean": true,
+    "blueprintMd5": "ea6d7108586a5bb0e4d6c7928a10fd3e",
+    "expectedBlueprintMd5": "ea6d7108586a5bb0e4d6c7928a10fd3e",
+    "databaseSha256": "b4dd222d22c0d969b9c77d1473ee521752ee859d6a8879569d90fb7eb4ebace4",
+    "expectedDatabaseSha256": "b4dd222d22c0d969b9c77d1473ee521752ee859d6a8879569d90fb7eb4ebace4"
+  },
+  "frozenInput": {
+    "manifest": {
+      "path": "ops/phase-6l4/manifest.json",
+      "bytes": 80047,
+      "sha256": "eecd43eb1f3916534cd7e9ad063e4c24f3b792fb755d6b431635b5e89eb76bc9",
+      "expectedSha256": "eecd43eb1f3916534cd7e9ad063e4c24f3b792fb755d6b431635b5e89eb76bc9",
+      "sidecar": {
+        "sha256": "eecd43eb1f3916534cd7e9ad063e4c24f3b792fb755d6b431635b5e89eb76bc9",
+        "filename": "manifest.json",
+        "valid": true
+      },
+      "unchangedDuringAudit": true
+    },
+    "review": {
+      "path": "ops/phase-6l5/review.json",
+      "bytes": 96589,
+      "sha256": "86306dd1e1c69ae83da8f0bae2de0c239101072cbf0b1560ccd75e9c95add839",
+      "expectedSha256": "86306dd1e1c69ae83da8f0bae2de0c239101072cbf0b1560ccd75e9c95add839",
+      "unchangedDuringAudit": true
+    },
+    "source": {
+      "sourceId": "DESS-SRC-003",
+      "snapshotId": "9b67e30c-c0d9-4242-911f-105b13039f30",
+      "artifactSha256": "24c56d590a66d26d31210c65c1ba91a0fcde04834a0e3c067fe2d8aac869a5df",
+      "artifactBytes": 161845,
+      "role": "SUPPORTING_ONLY_FEED",
+      "qualification": "SUPPORTING_ONLY",
+      "classificationSupport": "EVIDENCE_SUPPORT_ONLY",
+      "enforcementEligibility": "INELIGIBLE",
+      "independenceState": "POTENTIAL_CORRELATION"
+    },
+    "sampling": {
+      "seed": "dess-phase-6l4-sourcec-20261211-v1",
+      "sampleSize": 100,
+      "scope": "all",
+      "rankingAlgorithm": "SHA-256(seed + NUL + canonicalHostname), ascending digest, lowest sampleSize subjects",
+      "populationCount": 11073,
+      "exclusionCount": 25,
+      "exclusionCounts": {
+        "totalAssessedHostnames": 25,
+        "matchedInCurrentPool": 25,
+        "unmatchedNotInCurrentPool": 0,
+        "samplerUnmatchedExclusions": 0
+      },
+      "shortfallCount": 0,
+      "truncatedCount": 10973,
+      "fingerprints": {
+        "candidateSet": "fb0014d6182f2094ec1755b8b4abffe40972fe1be8b46a0c782a85a5cabc2450",
+        "exclusionSet": "4ca88b0130f9c2f326c1dfe3a39e491f340865a5b6fed283e9338ae13f815fd1",
+        "population": "9c44e28e51504376497e7eb75571ff41a4e719d2ad4867c4be57ccee6b57aab5",
+        "selection": "befab8bdaeea7e1652ded96245c5bf8673b008d1f621ff08cbf7692373164a1a",
+        "manifest": "7ad0d732a55b817ca562a601d389615727831f52abf893d1c072512fbb54b82f",
+        "previouslyAssessed": "ba070282e54a8cc6bf8e922e4ba917f99cbf941c0c4bcf722912f9ae5c12fc22"
+      }
+    },
+    "invariants": {
+      "selected": 100,
+      "root": 92,
+      "exact": 8,
+      "uniqueHostnames": 100,
+      "uniqueRegistrableDomains": 100,
+      "eligible": 100,
+      "previouslyAssessed": 0
+    },
+    "checks": {
+      "manifestSchema": true,
+      "manifestPhase": true,
+      "sourceId": true,
+      "snapshotId": true,
+      "artifactSha256": true,
+      "artifactBytes": true,
+      "sourceRole": true,
+      "sourceQualification": true,
+      "classificationSupport": true,
+      "enforcementEligibility": true,
+      "independenceState": true,
+      "seed": true,
+      "sampleSize": true,
+      "scope": true,
+      "populationCount": true,
+      "exclusionCount": true,
+      "selectedCountField": true,
+      "candidateCount": true,
+      "rootCount": true,
+      "exactCount": true,
+      "uniqueHostnames": true,
+      "uniqueRegistrableDomains": true,
+      "allEligible": true,
+      "noPreviouslyAssessed": true,
+      "allSourceC": true,
+      "allFrozenSnapshot": true,
+      "allFrozenArtifact": true,
+      "allPotentialCorrelation": true,
+      "noFakeFilterCandidates": true,
+      "noCrossSourceMerging": true,
+      "reviewChecksPass": true,
+      "reviewSelectionMatch": true,
+      "reviewFingerprints": true,
+      "reviewDecision": true
+    },
+    "allChecksPass": true,
+    "failures": []
+  },
+  "architecture": {
+    "lifecycle": [
+      {
+        "step": 1,
+        "stage": "CLI parsing",
+        "implementation": "scripts/verify-intel-batch.ts#parseBatchCliArgs",
+        "behaviour": "Accepts --source sourcec|fakefilter|all, --input-file, --limit, --all, --execute, --resume, --status, --retry-failed and sample-preview flags. No --manifest input exists.",
+        "databaseWrite": false
+      },
+      {
+        "step": 2,
+        "stage": "Candidate selection",
+        "implementation": "src/core/verify/batch/selection.ts#selectCampaignSourceCandidates / selectCampaignOperatorCandidates",
+        "behaviour": "Source mode reads the active validated snapshot and current-view rows, sorts exact hostnames ascending and slices the limit. Operator mode reads a file, retains its exact-byte SHA-256, preserves exact hostnames and records zero source refs/snapshots with lineage UNKNOWN. Neither mode reads the frozen manifest or applies the sealed SHA-256 sample ranking.",
+        "databaseWrite": false
+      },
+      {
+        "step": 3,
+        "stage": "Campaign creation",
+        "implementation": "LocalStore#createAssessmentCampaign",
+        "behaviour": "One transaction inserts assessment_campaigns and all assessment_campaign_items. Candidate provenance is copied and validated. Subject kind and a manifest hash are not stored.",
+        "databaseWrite": true
+      },
+      {
+        "step": 4,
+        "stage": "Run start",
+        "implementation": "LocalStore#markAssessmentCampaignRunning + recoverExpiredAssessmentCampaignClaims",
+        "behaviour": "Marks RUNNING, recovers expired leases and reads the frozen force-reassess flag. No candidate is re-selected.",
+        "databaseWrite": true
+      },
+      {
+        "step": 5,
+        "stage": "Claim",
+        "implementation": "LocalStore#claimNextAssessmentCampaignItem",
+        "behaviour": "Short transaction claims one PENDING or expired IN_PROGRESS item with a 10-minute lease, correlation ID and attempt increment. No transaction is held across DNS.",
+        "databaseWrite": true
+      },
+      {
+        "step": 6,
+        "stage": "Freshness reuse",
+        "implementation": "LocalStore#getDomainAssessmentFreshness + runner#freshAssessmentId",
+        "behaviour": "A candidate is SKIPPED_FRESH only when the latest persisted attempt succeeded within 24 hours. Failed or stale attempts are never reused.",
+        "databaseWrite": true
+      },
+      {
+        "step": 7,
+        "stage": "Assessment",
+        "implementation": "src/core/verify/assessment.ts#assessCandidate + DnsIntel#inspectDomain",
+        "behaviour": "Runs the existing DNS/MX/SPF/DMARC/ASN inspection. SMTP is forced off. No lexical scoring, risk aggregation, classification, restriction or enforcement runs.",
+        "databaseWrite": false
+      },
+      {
+        "step": 8,
+        "stage": "Checkpoint persistence",
+        "implementation": "LocalStore#completeAssessmentCampaignItem",
+        "behaviour": "One transaction appends the terminal domain_assessments row and updates the campaign item. Replayed identical completion is idempotent; a mismatch is rejected.",
+        "databaseWrite": true
+      },
+      {
+        "step": 9,
+        "stage": "Finalization",
+        "implementation": "LocalStore#finalizeAssessmentCampaign / markAssessmentCampaignPaused / markAssessmentCampaignFailed",
+        "behaviour": "Status is derived from persisted item counts. Active leases held elsewhere return the campaign to PAUSED rather than being stolen.",
+        "databaseWrite": true
+      },
+      {
+        "step": 10,
+        "stage": "Resume and explicit retry",
+        "implementation": "scripts/verify-intel-batch.ts#executeResume + LocalStore#prepareAssessmentCampaignRetry",
+        "behaviour": "Resume uses frozen items. --retry-failed resets only FAILED items, increments retry_generation and is bounded to 3 generations. There is no automatic retry.",
+        "databaseWrite": true
+      }
+    ],
+    "assessmentRecord": {
+      "classificationState": "NOT_CLASSIFIED (schema CHECK)",
+      "riskScoreStored": false,
+      "smtpStored": "smtp_opt_in=0 and smtp_attempted=0",
+      "sourceProvenance": "source IDs, snapshot IDs, per-source refs and lineage copied from the frozen candidate",
+      "subjectKindStored": false
+    }
+  },
+  "inputCompatibility": {
+    "status": "NOT_SUPPORTED",
+    "supportedOrigins": [
+      "SOURCE_SNAPSHOT",
+      "OPERATOR_INPUT"
+    ],
+    "checks": {
+      "manifestIntegrityValidation": false,
+      "snapshotIdentityValidation": false,
+      "sourceProvenancePreservation": false,
+      "rootDomainExactHostDistinction": false,
+      "exact100SubjectPreservation": false,
+      "noSilentNormalization": false,
+      "noExtraCandidateInjection": false,
+      "noReselection": false,
+      "noFullPoolFallback": false,
+      "idempotentCampaignCreation": false
+    },
+    "observed": {
+      "manifestInputFlagPresent": false,
+      "subjectKindPersisted": false,
+      "manifestIdentityPersisted": false,
+      "operatorOriginMarker": true,
+      "sourceSelectionOrder": "canonical_hostname ASC",
+      "sourceSelectionAppliesSeed": false,
+      "sourceSelectionExcludesPreviouslyAssessed": false,
+      "alphabeticalFirst100OverlapWithManifest": 0,
+      "alphabeticalFirst100IncludesPreviouslyAssessed": 25
+    },
+    "reasons": [
+      "The batch CLI exposes no --manifest input and no campaign origin for a frozen manifest.",
+      "Source mode re-selects the current active snapshot by hostname order and a limit; it does not apply the manifest seed, does not exclude the 25 assessed hostnames and is not bound to the manifest fingerprint.",
+      "Operator mode preserves only exact hostnames and an input-file hash; it stores zero source refs, zero snapshot IDs and lineage UNKNOWN, so flattening the manifest would destroy Source C/snapshot provenance.",
+      "Neither campaign table stores subject_kind, so the 92 root-domain / 8 exact-host distinction would be lost.",
+      "No campaign column stores the manifest SHA-256 or manifest fingerprint, and campaign creation uses a random ID, so creation is not idempotent against the same manifest.",
+      "A source-mode --limit 100 would select the alphabetically first 100 current Source C hostnames: 0 overlap with the frozen sample and 25 already-assessed hostnames included."
+    ],
+    "lostIfFlattened": [
+      "sourceId and source role/qualification/classification-support identity",
+      "snapshotId and snapshot retrieval identity",
+      "artifact SHA-256 and byte count",
+      "subjectKind (root_domain vs exact_host)",
+      "lineageState POTENTIAL_CORRELATION",
+      "source first/last-seen provenance",
+      "manifest SHA-256 and sampling fingerprint identity"
+    ],
+    "requiredImplementation": [
+      "B-01: add a read-only frozen-manifest adapter that verifies the manifest SHA-256, sidecar, schema, phase, source, snapshot, artifact, seed, size, scope, policy and fingerprints before any campaign row is written.",
+      "B-02: load exactly manifest.candidates, reject missing/extra/duplicate/non-canonical/previously-assessed subjects, and rehydrate source refs from persisted evidence with exact source/snapshot/kind/registrable/lineage equality checks.",
+      "B-03: add a forward-only schema extension that persists subject_kind and manifest_sha256 (or the manifest fingerprint) on the campaign and its items, with a uniqueness/idempotency rule for manifest creation.",
+      "B-04: add an explicit future CLI mode (for example --manifest, not present today) that cannot be combined with --source, --input-file, --limit or --all, remains dry-run by default, and requires --execute.",
+      "B-05: add deterministic tests for tampered manifest bytes, snapshot drift, withdrawn subjects, assessed subjects, kind mismatch, duplicate creation and exact 100-subject preservation.",
+      "Do not implement any of the above in Phase 6M.1; it requires a separately reviewed implementation phase."
+    ]
+  },
+  "smtpSafety": {
+    "status": "STRUCTURALLY_DISABLED",
+    "campaignRunnerDisablesSmtp": true,
+    "batchCliImportsSmtpProber": false,
+    "cliSmtpFlagPresent": false,
+    "implicitFallback": "NONE",
+    "port25ConnectionAttempts": 0,
+    "catchAllProbing": "DISABLED",
+    "evidence": [
+      "CampaignRunnerOptions (src/core/verify/batch/types.ts) has no SMTP field; its contract states that SMTP is intentionally absent.",
+      "runAssessmentCampaign calls assessCandidate with smtpProbe: false for every item.",
+      "assessCandidate enables SMTP only when options.smtpProbe === true and a prober plus a valid HELO domain are supplied; the default is false.",
+      "scripts/verify-intel-batch.ts imports no SmtpProber and exposes no --smtp flag.",
+      "The campaign output states that SMTP was not used and that bulk campaigns structurally disable probing."
+    ]
+  },
+  "enforcement": {
+    "policyAuthority": "OD-12 ratified 2026-11-12; threshold 70; weights unchanged",
+    "campaignExecution": {
+      "riskScoreComputed": false,
+      "riskBandsEvaluated": false,
+      "classificationState": "NOT_CLASSIFIED",
+      "permanentClassification": "DISABLED",
+      "permanentBlocking": "DISABLED",
+      "allowlistMutation": "DISABLED",
+      "mxBlockMutation": "DISABLED",
+      "temporaryRestrictions": "CANNOT BE CREATED",
+      "velocityObservations": "NOT WRITTEN",
+      "verificationLogs": "NOT WRITTEN",
+      "domainIntelligence": "NOT WRITTEN",
+      "reason": "The campaign runner calls assessCandidate directly. It never constructs or calls VerificationPipeline, risk-scoring, decideRestriction, recordVerification or domain-intelligence writes."
+    },
+    "riskBands": [
+      {
+        "id": "BELOW_70",
+        "scoreRange": "0-69",
+        "pipelineOutcome": "VERIFIED or UNCERTAIN",
+        "temporaryRestriction": "none",
+        "durationDays": null,
+        "campaignBehaviour": "No score is computed in campaign mode; the row is observational and NOT_CLASSIFIED."
+      },
+      {
+        "id": "70_79",
+        "scoreRange": "70-79",
+        "pipelineOutcome": "SUSPICIOUS",
+        "temporaryRestriction": "exact_email by default; domain only with >=2 high-confidence families",
+        "durationDays": 7,
+        "campaignBehaviour": "No score is computed in campaign mode; the row is observational and NOT_CLASSIFIED."
+      },
+      {
+        "id": "80_89",
+        "scoreRange": "80-89",
+        "pipelineOutcome": "SUSPICIOUS",
+        "temporaryRestriction": "exact_email by default; domain only with >=2 high-confidence families",
+        "durationDays": 14,
+        "campaignBehaviour": "No score is computed in campaign mode; the row is observational and NOT_CLASSIFIED."
+      },
+      {
+        "id": "90_99",
+        "scoreRange": "90-99",
+        "pipelineOutcome": "SUSPICIOUS",
+        "temporaryRestriction": "exact_email by default; domain only with >=2 high-confidence families",
+        "durationDays": 30,
+        "campaignBehaviour": "No score is computed in campaign mode; the row is observational and NOT_CLASSIFIED."
+      },
+      {
+        "id": "100",
+        "scoreRange": "100-100",
+        "pipelineOutcome": "SUSPICIOUS",
+        "temporaryRestriction": "exact_email by default; domain only with >=2 high-confidence families",
+        "durationDays": 90,
+        "campaignBehaviour": "No score is computed in campaign mode; the row is observational and NOT_CLASSIFIED."
+      }
+    ],
+    "inconclusive": {
+      "pipelineOutcome": "UNCERTAIN",
+      "retryable": true,
+      "temporaryRestriction": "none below 70; none for unresolved mail path unless the final score independently reaches 70",
+      "pipelineWrites": [
+        "verification_logs",
+        "domain_intelligence metadata"
+      ],
+      "campaignBehaviour": "DNS unavailable/degraded facts are recorded as DNS_UNAVAILABLE/PARTIALLY_OBSERVED; no score, restriction or classification."
+    },
+    "resolverFailure": {
+      "pipelineBehaviour": "DNS unavailable or component failure yields UNCERTAIN where the mail path is unresolved; the audit log is still written and intelligence metadata may be updated. It does not invent absence.",
+      "campaignBehaviour": "An exception is recorded as an unsuccessful assessment (ASSESSMENT_FAILED) or a FAILED checkpoint with a failure code; no restriction or classification."
+    },
+    "temporaryRestrictionThreshold": {
+      "scoreFloor": 70,
+      "exactEmailDefault": true,
+      "domainWideRequiresHighConfidenceFamilies": 2,
+      "eligibleFamilies": [
+        "smtp_catch_all",
+        "risk_asn",
+        "velocity"
+      ],
+      "lowConfidenceFamiliesNeverCorroborate": [
+        "DNS hygiene",
+        "lexical characteristics",
+        "DNS absence"
+      ],
+      "campaignReachable": false
+    },
+    "permanentLists": {
+      "pipelineMutatesPermanentLists": false,
+      "campaignMutatesPermanentLists": false,
+      "note": "No assessment or campaign path auto-bans, allowlists or writes blocked_domains/blocked_mx_hosts/blocked_mx_ips."
+    },
+    "noEnforcementModeNeeded": true,
+    "noEnforcementModeRationale": "Campaign execution is already structurally enforcement-free; no hidden bypass, scoring change, OD-12 change or production-behaviour change is required."
+  },
+  "databaseMutationInventory": {
+    "campaignExecution": [
+      {
+        "table": "assessment_campaigns",
+        "operations": [
+          "INSERT one frozen campaign",
+          "UPDATE status/timestamps/last_failure_code/retry_generation"
+        ],
+        "scope": "Phase 6I campaign ledger only"
+      },
+      {
+        "table": "assessment_campaign_items",
+        "operations": [
+          "INSERT frozen items",
+          "UPDATE claim/attempt/correlation/lease fields",
+          "UPDATE terminal status/assessment_id/failure_code"
+        ],
+        "scope": "Phase 6I item checkpoints only"
+      },
+      {
+        "table": "domain_assessments",
+        "operations": [
+          "INSERT append-only terminal assessment rows"
+        ],
+        "scope": "Phase 6C observation ledger; no UPDATE or DELETE statement exists"
+      }
+    ],
+    "explicitlyUnchanged": [
+      "blocked_domains",
+      "blocked_mx_hosts",
+      "blocked_mx_ips",
+      "allowed_domains",
+      "temporary_restrictions",
+      "verification_logs",
+      "domain_intelligence",
+      "velocity_domain_observations",
+      "velocity_mxip_observations",
+      "intelligence_sources",
+      "intelligence_source_syncs",
+      "source_snapshots",
+      "source_domain_evidence"
+    ],
+    "triggers": 0,
+    "autoincrementTablesWritten": [],
+    "sidecars": "SQLite WAL/SHM sidecars may change; the canonical main database file is the integrity target.",
+    "constructorSafety": {
+      "autoSeedIfEmpty": false,
+      "maintenance": false,
+      "readOnlyPreview": true,
+      "note": "The batch CLI passes autoSeedIfEmpty:false and maintenance:false. Writable open still executes the idempotent schema DDL, but the current schema is already applied."
+    }
+  },
+  "configuration": {
+    "intended": [
+      {
+        "setting": "Input",
+        "intended": "Frozen Phase 6L.4 manifest",
+        "supported": false,
+        "status": "BLOCKED"
+      },
+      {
+        "setting": "Subjects",
+        "intended": "Exactly 100 frozen subjects",
+        "supported": false,
+        "status": "BLOCKED"
+      },
+      {
+        "setting": "Source",
+        "intended": "Source C only",
+        "supported": true,
+        "status": "SUPPORTED_WITH_RESELECTION_CAVEAT"
+      },
+      {
+        "setting": "Concurrency",
+        "intended": 2,
+        "supported": true,
+        "status": "SUPPORTED_FIXED_DEFAULT"
+      },
+      {
+        "setting": "Maximum concurrency",
+        "intended": "Existing system limit",
+        "supported": true,
+        "status": "SUPPORTED (4)"
+      },
+      {
+        "setting": "SMTP",
+        "intended": "Disabled",
+        "supported": true,
+        "status": "SUPPORTED_STRUCTURAL"
+      },
+      {
+        "setting": "Automatic retries",
+        "intended": "Disabled",
+        "supported": true,
+        "status": "SUPPORTED"
+      },
+      {
+        "setting": "Retry attempts",
+        "intended": "Existing bounded policy only when explicitly requested",
+        "supported": true,
+        "status": "SUPPORTED_EXPLICIT_ONLY"
+      },
+      {
+        "setting": "Freshness reuse",
+        "intended": "Existing 24-hour policy",
+        "supported": true,
+        "status": "SUPPORTED"
+      },
+      {
+        "setting": "Campaign execution",
+        "intended": "Explicit operator authorization",
+        "supported": true,
+        "status": "SUPPORTED_REQUIRES_EXECUTE"
+      },
+      {
+        "setting": "Permanent classification",
+        "intended": "Disabled",
+        "supported": true,
+        "status": "SUPPORTED_STRUCTURAL"
+      },
+      {
+        "setting": "Permanent blocking",
+        "intended": "Disabled",
+        "supported": true,
+        "status": "SUPPORTED_STRUCTURAL"
+      },
+      {
+        "setting": "Unapproved restrictions",
+        "intended": "Disabled",
+        "supported": true,
+        "status": "SUPPORTED_STRUCTURAL"
+      }
+    ],
+    "supportedExecutionSettings": {
+      "origin": "SOURCE_SNAPSHOT or OPERATOR_INPUT",
+      "sourceSelector": "sourcec",
+      "defaultLimit": 500,
+      "hardMaxItems": 1000000,
+      "concurrency": 2,
+      "maxConcurrency": 4,
+      "leaseMs": 600000,
+      "maxLeaseMs": 21600000,
+      "itemMaxAttempts": 3,
+      "maxRetryGenerations": 3,
+      "freshnessWindowMs": 86400000,
+      "smtp": "STRUCTURALLY_DISABLED",
+      "automaticRetry": false
+    },
+    "gaps": [
+      "No manifest input or manifest identity column.",
+      "No subject_kind column.",
+      "No idempotent manifest-based campaign creation.",
+      "No CLI control of concurrency (fixed at the safe default 2).",
+      "No campaign-level manifest association, so a completed campaign cannot be proven to correspond to the frozen manifest from database rows alone."
+    ]
+  },
+  "recovery": {
+    "transactionBoundary": "The assessment row and item checkpoint commit in ONE SQLite transaction; no transaction is held across DNS.",
+    "leaseMs": 600000,
+    "maxLeaseMs": 21600000,
+    "concurrency": 2,
+    "maxConcurrency": 4,
+    "itemAttempts": 3,
+    "retryGenerations": 3,
+    "automaticRetry": false,
+    "explicitRetryCommand": "--resume <campaign-id> --retry-failed --execute",
+    "interruption": "SIGINT/SIGTERM stops new claims, lets in-flight work finish and persist, marks the campaign PAUSED and exits 130.",
+    "resume": "Explicit --resume <campaign-id> --execute reuses frozen items, recovers expired claims and never re-selects candidates.",
+    "duplicateCompletion": "Identical replay is idempotent by correlation ID and terminal status; conflicting completion is rejected.",
+    "duplicateExecution": "Terminal campaigns refuse execution. A new --execute invocation, however, creates a new random campaign ID; duplicate manifest-level creation is not prevented.",
+    "failureRepresentation": "FAILED item plus a bounded failure code; an unsuccessful assessment may also be appended with success=0 and ASSESSMENT_FAILED. DNS unavailable is recorded honestly as DNS_UNAVAILABLE, never as domain absence.",
+    "correlationId": "The claimed correlation ID becomes the assessment ID and is checked at completion.",
+    "independentAudit": "domain_assessments holds assessment_id, canonical hostname, registrable domain, source/snapshot refs, lineage, timestamps, DNS/ASN facts, outcomes, policy and implementation versions, and NOT_CLASSIFIED state.",
+    "manifestAssociation": "NOT STORED — no manifest SHA-256, fingerprint or subject kind.",
+    "historicState": {
+      "campaigns": 2,
+      "items": {
+        "total": 35,
+        "completed": 35,
+        "failed": 0,
+        "pending": 0,
+        "in_progress": 0,
+        "skipped_fresh": 0
+      },
+      "assessments": {
+        "total": 35,
+        "distinct_hostnames": 25,
+        "successful": 35,
+        "unsuccessful": 0,
+        "not_classified": 35,
+        "smtp_attempted": 0
+      },
+      "sampleIntersection": {
+        "campaignItems": 0,
+        "assessments": 0,
+        "blockedDomains": 0,
+        "allowedDomains": 0
+      }
+    }
+  },
+  "safeguards": {
+    "expectedAssessmentVolume": {
+      "campaigns": 1,
+      "items": 100,
+      "assessmentRows": "up to 100 (0 expected SKIPPED_FRESH because none of the 100 was previously assessed)",
+      "restrictions": 0,
+      "blocks": 0,
+      "allowlistEntries": 0,
+      "velocityRows": 0,
+      "verificationLogs": 0,
+      "domainIntelligenceRows": 0
+    },
+    "databaseWrites": "One campaign + 100 items + up to 100 append-only assessments; per-item short transactions; WAL sidecars may change.",
+    "checkpointRecovery": "Per-item lease and terminal checkpoint; expired leases are recovered on resume.",
+    "safeInterruption": "Cooperative AbortSignal; PAUSED status; exit 130.",
+    "duplicateProtection": "Item-level idempotency; campaign-level manifest idempotency is absent.",
+    "retryGenerationLimits": "3 item attempts and 3 explicit retry generations.",
+    "correlation": "Claim correlation ID = assessment ID, checked in the completion transaction.",
+    "uncertainty": "DNS unavailable/degraded and component failures are recorded without inferring absence or disposability.",
+    "independentAudit": "The append-only domain_assessments ledger can be queried independently; campaign rows provide the frozen candidate and status.",
+    "manifestAssociation": "Absent; this is a blocker for a manifest-bound pilot."
+  },
+  "inheritedWarnings": [
+    {
+      "id": "W-01",
+      "warning": "Thirteen selected subjects are co-listed in the current FakeFilter snapshot; this is not independent corroboration."
+    },
+    {
+      "id": "W-02",
+      "warning": "The active FakeFilter snapshot is stale and was not used for sample selection or corroboration."
+    },
+    {
+      "id": "W-03",
+      "warning": "Source C remains SUPPORTING_ONLY / EVIDENCE_SUPPORT_ONLY / INELIGIBLE for enforcement; listing is not disposability proof."
+    },
+    {
+      "id": "W-04",
+      "warning": "Eight selected exact-host subjects belong to larger dynamic-DNS-style candidate clusters; they are not independent infrastructure findings."
+    },
+    {
+      "id": "W-05",
+      "warning": "No publisher-provided update timestamp and no per-domain first/last-seen timestamp exist for Source C."
+    },
+    {
+      "id": "W-06",
+      "warning": "The sample is uniform over published subjects, not registrable domains, and is not statistically representative of the internet or all disposable-email services."
+    },
+    {
+      "id": "W-07",
+      "warning": "No DNS, MX, SMTP or reputation verification has yet been performed on the 100 selected subjects."
+    }
+  ],
+  "campaignWarnings": [
+    {
+      "id": "W-08",
+      "warning": "Campaign assessments record DNS/ASN observations only; they do not compute a risk score or classification and must not be presented as a disposability verdict."
+    },
+    {
+      "id": "W-09",
+      "warning": "The campaign schema does not persist subject kind or the manifest hash, so database rows alone cannot prove the frozen 92/8 mix or manifest identity."
+    },
+    {
+      "id": "W-10",
+      "warning": "The CLI fixes concurrency at 2; there is no operator flag to tune it for this pilot."
+    },
+    {
+      "id": "W-11",
+      "warning": "The 24-hour freshness rule could skip a subject if it is assessed elsewhere before campaign execution; the current expected skip count is zero because none of the 100 was previously assessed."
+    }
+  ],
+  "blockers": [
+    {
+      "id": "B-01",
+      "blocker": "No frozen-manifest campaign input exists.",
+      "detail": "The CLI has no --manifest mode; source mode re-selects the full current pool by hostname order and operator mode loses provenance.",
+      "resolution": "Separately reviewed manifest adapter and CLI mode."
+    },
+    {
+      "id": "B-02",
+      "blocker": "Subject kind and manifest identity are not persisted.",
+      "detail": "assessment_campaigns and assessment_campaign_items have no subject_kind, manifest_sha256 or manifest fingerprint column.",
+      "resolution": "Forward-only schema extension and idempotent manifest-bound creation."
+    },
+    {
+      "id": "B-03",
+      "blocker": "Campaign creation is not idempotent for a frozen manifest.",
+      "detail": "Every --execute invocation creates a new random campaign ID; there is no uniqueness constraint on a manifest identity.",
+      "resolution": "Manifest uniqueness/idempotency contract plus duplicate-creation tests."
+    }
+  ],
+  "readiness": {
+    "decision": "NOT_READY",
+    "blockers": [
+      "MANIFEST_INPUT_NOT_SUPPORTED",
+      "SOURCE_PROVENANCE_NOT_PRESERVED",
+      "SUBJECT_KIND_NOT_PERSISTED",
+      "CAMPAIGN_CREATION_NOT_IDEMPOTENT"
+    ],
+    "rationale": "The frozen manifest and review are internally valid, the campaign runner is structurally SMTP-free and enforcement-free, and the database is unchanged. The pilot is nevertheless NOT_READY because the existing campaign system cannot consume the frozen manifest without re-selection or provenance loss, cannot preserve the 92/8 subject-kind distinction, and cannot idempotently bind a campaign to the manifest.",
+    "campaignExecutionAuthorized": false,
+    "separateAuthorizationRequired": true
+  },
+  "verification": {
+    "artifactsValid": true,
+    "frozenInputValid": true,
+    "databaseUnchanged": true,
+    "manifestUnchanged": true,
+    "reviewUnchanged": true,
+    "sidecarValid": true,
+    "blueprintMd5": "ea6d7108586a5bb0e4d6c7928a10fd3e",
+    "sqlite": {
+      "sha256": "b4dd222d22c0d969b9c77d1473ee521752ee859d6a8879569d90fb7eb4ebace4",
+      "bytes": 4743168,
+      "integrity": "ok",
+      "quickCheck": "ok",
+      "foreignKeyViolations": 0,
+      "userTables": 16,
+      "userIndexes": 23,
+      "triggers": 0
+    },
+    "staticSafety": {
+      "runnerHasSmtpOff": true,
+      "cliImportsSmtpProber": false,
+      "runnerMentionsEnforcement": false,
+      "manifestFlagPresent": false,
+      "subjectKindPersisted": false,
+      "manifestIdentityPersisted": false,
+      "noTriggers": true,
+      "operatorOriginMarker": true
+    },
+    "database": {
+      "path": "src/core/data/dess.sqlite",
+      "bytes": 4743168,
+      "sha256Before": "b4dd222d22c0d969b9c77d1473ee521752ee859d6a8879569d90fb7eb4ebace4",
+      "journalMode": "wal",
+      "integrity": "ok",
+      "quickCheck": "ok",
+      "foreignKeyViolations": 0,
+      "userTables": 16,
+      "userIndexes": 23,
+      "triggers": 0,
+      "campaigns": [
+        {
+          "campaign_id": "campaign-20261125093450476-7d006c00b9d1",
+          "origin": "SOURCE_SNAPSHOT",
+          "status": "COMPLETED",
+          "selected_count": 25,
+          "available_count": 10455,
+          "truncated_count": 10430,
+          "retry_generation": 0,
+          "force_reassess": 0,
+          "created_at": 1795599290476,
+          "started_at": 1795599290607,
+          "completed_at": 1795599299232,
+          "last_failure_code": null
+        },
+        {
+          "campaign_id": "campaign-20261206084024284-2d1b188462d3",
+          "origin": "OPERATOR_INPUT",
+          "status": "COMPLETED",
+          "selected_count": 10,
+          "available_count": 10,
+          "truncated_count": 0,
+          "retry_generation": 0,
+          "force_reassess": 0,
+          "created_at": 1796546424284,
+          "started_at": 1796546424328,
+          "completed_at": 1796546426793,
+          "last_failure_code": null
+        }
+      ],
+      "items": {
+        "total": 35,
+        "completed": 35,
+        "failed": 0,
+        "pending": 0,
+        "in_progress": 0,
+        "skipped_fresh": 0
+      },
+      "assessments": {
+        "total": 35,
+        "distinct_hostnames": 25,
+        "successful": 35,
+        "unsuccessful": 0,
+        "not_classified": 35,
+        "smtp_attempted": 0
+      },
+      "enforcement": {
+        "blockedDomains": 0,
+        "blockedMxHosts": 0,
+        "blockedMxIps": 0,
+        "allowedDomains": 0,
+        "temporaryRestrictions": 0,
+        "verificationLogs": 0,
+        "domainIntelligence": 0,
+        "velocityDomainObservations": 0,
+        "velocityMxIpObservations": 0
+      },
+      "sourceState": {
+        "snapshots": 4,
+        "evidenceRows": 15871,
+        "currentSourceCRows": 11098
+      },
+      "sampleIntersection": {
+        "campaignItems": 0,
+        "assessments": 0,
+        "blockedDomains": 0,
+        "allowedDomains": 0
+      },
+      "campaignItemColumns": [
+        "campaign_id",
+        "canonical_hostname",
+        "position",
+        "registrable_domain",
+        "origin",
+        "source_ids",
+        "source_snapshot_ids",
+        "source_refs",
+        "lineage_state",
+        "status",
+        "attempts",
+        "correlation_id",
+        "assessment_id",
+        "failure_code",
+        "claimed_at",
+        "lease_expires_at",
+        "claim_token",
+        "created_at",
+        "updated_at",
+        "completed_at"
+      ],
+      "campaignColumns": [
+        "campaign_id",
+        "origin",
+        "status",
+        "source_ids",
+        "source_snapshot_ids",
+        "input_file_sha256",
+        "selection_limit",
+        "available_count",
+        "selected_count",
+        "truncated_count",
+        "force_reassess",
+        "retry_generation",
+        "created_at",
+        "started_at",
+        "paused_at",
+        "completed_at",
+        "updated_at",
+        "last_failure_code"
+      ]
+    }
+  },
+  "nonActions": [
+    "No campaign or campaign item was created.",
+    "No assessment or reassessment was executed.",
+    "No DNS query was sent to any selected domain.",
+    "No SMTP connection or catch-all probe was attempted.",
+    "No source, snapshot, evidence, scoring, classification, restriction, block, allowlist, verification-log, velocity or domain-intelligence row was written.",
+    "No manifest, sidecar, review artifact or database byte was modified.",
+    "No host DNS, VPN, NetworkManager, systemd-resolved or router configuration was changed.",
+    "No fetch, push, merge, rebase, amend, history rewrite, branch switch or remote-configuration change occurred."
+  ]
+}
