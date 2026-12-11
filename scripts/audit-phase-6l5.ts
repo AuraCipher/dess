@@ -2335,6 +2335,13 @@ export async function main(argv: readonly string[]): Promise<void> {
           uniquePublicSuffixesSelected: selectedSuffixCounts.length,
           uniquePublicSuffixesPopulation: populationSuffixCounts.length,
           topPublicSuffixes,
+          multiLabelPublicSuffixes: selectedSuffixCounts
+            .filter((suffix) => suffix.suffix.includes('.'))
+            .map((suffix) => ({
+              suffix: suffix.suffix,
+              selected: suffix.count,
+              population: populationSuffixMap.get(suffix.suffix) ?? 0,
+            })),
           namingPatterns,
         },
         samplingLimitations: [
