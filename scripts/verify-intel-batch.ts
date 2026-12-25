@@ -37,6 +37,17 @@ import {
 } from '../src/core/sync/source-registry';
 import type { IntelSourceId } from '../src/core/sync/types';
 import { projectCampaignFreshness } from '../src/core/verify/batch/freshness';
+import {
+  APPROVED_MANIFEST_APPROVAL,
+  APPROVED_REVIEW_SHA256,
+  loadApprovedManifest,
+  type ManifestApproval,
+} from '../src/core/verify/batch/manifest';
+import {
+  createManifestBoundCampaign,
+  inspectManifestCampaign,
+  type ManifestCampaignInspection,
+} from '../src/core/verify/batch/manifest-campaign';
 import { runAssessmentCampaign } from '../src/core/verify/batch/runner';
 import {
   MAX_SAMPLE_SIZE,
@@ -77,6 +88,12 @@ const USAGE_TEXT = [
   '  --dry-run            explicit preview (the default)',
   '  --json               machine-readable JSON output',
   '',
+  'Frozen manifest (Phase 6M.2, mutually exclusive with all other input modes):',
+  `  --manifest <path>    approved Phase 6L.4 manifest (SHA-256 ${APPROVED_MANIFEST_APPROVAL.sha256.slice(0, 16)}…)`,
+  '  --create-campaign    with --manifest: persist ONE READY campaign + 100 items',
+  '                       (no runner, claims, DNS, SMTP or assessments)',
+  '                       Execution requires separate operator authorization.',
+  '',
   'Auditable sample plan (Phase 6L.2, PREVIEW ONLY — never creates a campaign):',
   `  --sample-size <n>    eligible candidates to select (max ${MAX_SAMPLE_SIZE})`,
   '  --sample-seed <s>    required with --sample-size; preserved verbatim',
@@ -113,6 +130,10 @@ export interface ParsedBatchCliArgs {
   readonly dryRun: boolean;
   /** Non-null only when the operator requested an auditable sample plan. */
   readonly sample: SampleCliOptions | null;
+  /** Frozen Phase 6M.2 manifest path (mutually exclusive with other modes). */
+  readonly manifestPath?: string;
+  /** Explicit READY campaign materialization for --manifest (never executes). */
+  readonly createCampaign: boolean;
   readonly resumeId?: string;
   readonly statusId?: string;
   readonly retryFailed: boolean;
@@ -133,6 +154,7 @@ function usage(message: string): ParsedBatchCliArgs {
     execute: false,
     dryRun: true,
     sample: null,
+    createCampaign: false,
     retryFailed: false,
     forceReassess: false,
     json: false,
@@ -182,6 +204,8 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
   let sampleSeed: string | undefined;
   let sampleScope: SampleScope = 'all';
   let sampleScopeProvided = false;
+  let manifestPath: string | undefined;
+  let createCampaign = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -303,9 +327,43 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
         }
         break;
       }
+      case '--manifest': {
+        const raw = argv[(index += 1)];
+        if (raw === undefined || raw.trim().length === 0) return usage('missing value for --manifest');
+        manifestPath = raw;
+        break;
+      }
+      case '--create-campaign':
+        createCampaign = true;
+        break;
       default:
         return usage(`unknown argument "${arg ?? ''}"`);
     }
+  }
+
+  if (manifestPath !== undefined) {
+    if (execute) {
+      return usage(
+        '--manifest cannot be combined with --execute; --create-campaign only materializes READY items and execution requires separate authorization',
+      );
+    }
+    const conflicting = [
+      sourceProvided ? '--source' : null,
+      inputFile !== undefined ? '--input-file' : null,
+      limitProvided ? '--limit' : null,
+      all ? '--all' : null,
+      sampleSize !== null || sampleSeed !== undefined || sampleScopeProvided ? '--sample-*' : null,
+      resumeId !== undefined ? '--resume' : null,
+      statusId !== undefined ? '--status' : null,
+      retryFailed ? '--retry-failed' : null,
+      forceReassess ? '--force-reassess' : null,
+      dryRunProvided ? '--dry-run' : null,
+    ].filter((flag): flag is string => flag !== null);
+    if (conflicting.length > 0) {
+      return usage(`--manifest is mutually exclusive with ${conflicting.join(', ')}`);
+    }
+  } else if (createCampaign) {
+    return usage('--create-campaign requires --manifest');
   }
 
   if (execute && dryRunProvided) {
@@ -378,6 +436,8 @@ export function parseBatchCliArgs(argv: readonly string[]): ParsedBatchCliArgs {
     sample: sampleRequested
       ? { size: sampleSize!, seed: sampleSeed!, scope: sampleScope }
       : null,
+    manifestPath: manifestPath === undefined ? undefined : resolve(manifestPath),
+    createCampaign,
     resumeId,
     statusId,
     retryFailed,
@@ -411,6 +471,11 @@ export interface BatchCliDependencies {
   readonly signal?: AbortSignal;
   /** Test/observability hook; the runner calls it after every checkpoint. */
   readonly onProgress?: (progress: AssessmentCampaignProgress) => void;
+  /**
+   * Deterministic fixture seam for offline tests ONLY. The production CLI
+   * entrypoint never supplies this; authorization remains pinned in code.
+   */
+  readonly manifestApproval?: ManifestApproval;
 }
 
 function formatElapsed(ms: number): string {
@@ -580,6 +645,170 @@ function openWritable(dbPath: string): LocalStore {
 function newCampaignId(nowMs: number): string {
   const stamp = new Date(nowMs).toISOString().replace(/[-:.TZ]/g, '');
   return `campaign-${stamp}-${randomBytes(6).toString('hex')}`;
+}
+
+function manifestSummaryPayload(inspection: ManifestCampaignInspection): Record<string, unknown> {
+  const { manifest, existingCampaign, freshness, subjects } = inspection;
+  return {
+    manifest: {
+      path: manifest.manifestPath,
+      sidecarPath: manifest.sidecarPath,
+      sha256: manifest.sha256,
+      bytes: manifest.bytes,
+      manifestFingerprint: manifest.manifestFingerprint,
+      schemaVersion: manifest.schemaVersion,
+      phase: manifest.phase,
+      generationTimestampMs: manifest.generationTimestampMs,
+      reviewedArtifactSha256: APPROVED_REVIEW_SHA256,
+      source: manifest.source,
+      sampling: manifest.sampling,
+      selectedCount: manifest.selectedCount,
+      selectedKindCounts: manifest.selectedKindCounts,
+      sourceIsolation: manifest.sourceIsolation,
+      warnings: manifest.warnings,
+      policyNotes: manifest.policyNotes,
+      limitations: manifest.limitations,
+    },
+    snapshotFreshness: freshness,
+    existingCampaign:
+      existingCampaign === null
+        ? null
+        : {
+            campaignId: existingCampaign.campaignId,
+            status: existingCampaign.status,
+            manifestSha256: existingCampaign.manifestSha256,
+            selectedCount: existingCampaign.selectedCount,
+          },
+    sampleSubjects: subjects.slice(0, 10).map((subject) => ({
+      hostname: subject.candidate.hostname,
+      subjectKind: subject.candidate.subjectKind,
+      evidenceRef: subject.evidenceRef,
+      snapshotId: subject.candidate.snapshotId,
+    })),
+    sampleSubjectsTruncated: Math.max(0, subjects.length - 10),
+  };
+}
+
+async function runManifestPreview(
+  parsed: ParsedBatchCliArgs,
+  deps: BatchCliDependencies,
+  io: BatchCliIo,
+): Promise<number> {
+  const clock = deps.clock ?? Date.now;
+  const dbPath = databasePathFor(parsed);
+  requireExistingDatabase(dbPath);
+  // Pure byte/sidecar/schema validation before any database connection.
+  const loaded = loadApprovedManifest(parsed.manifestPath!, {
+    approval: deps.manifestApproval,
+  });
+  const store = openReadOnly(dbPath);
+  try {
+    const inspection = inspectManifestCampaign(store, loaded, { nowMs: clock() });
+    const payload = {
+      mode: 'manifest-preview',
+      execute: false,
+      createCampaign: false,
+      databasePath: dbPath,
+      ...manifestSummaryPayload(inspection),
+      action: inspection.existingCampaign === null ? 'would-create-ready-campaign' : 'idempotent-existing-campaign',
+      executionAuthorized: false,
+      sideEffects: 'none',
+    };
+    if (parsed.json) {
+      io.out(JSON.stringify(payload, null, 2));
+    } else {
+      const m = inspection.manifest;
+      io.out(
+        `${LOG_TAG} manifest ${m.sha256} (${m.bytes} bytes, fingerprint=${m.manifestFingerprint})`,
+      );
+      io.out(
+        `${LOG_TAG} frozen source=${m.source.sourceId} snapshot=${m.source.snapshotId} ` +
+          `artifact=${m.source.artifactSha256} seed=${m.sampling.seed} scope=${m.sampling.scope}`,
+      );
+      io.out(
+        `${LOG_TAG} exact subjects=${inspection.subjects.length} ` +
+          `root_domain=${m.selectedKindCounts.root_domain} exact_host=${m.selectedKindCounts.exact_host} ` +
+          `exclusions=${m.sampling.exclusionCount} warnings=${m.warnings.length}`,
+      );
+      io.out(
+        `${LOG_TAG} frozen snapshot freshness=${inspection.freshness.state} ` +
+          `age=${(inspection.freshness.ageMs / 3_600_000).toFixed(2)}h ` +
+          `window=${(inspection.freshness.windowMs / 3_600_000).toFixed(0)}h`,
+      );
+      io.out(
+        `${LOG_TAG} ${payload.action}` +
+          (inspection.existingCampaign === null
+            ? ' if --create-campaign is explicitly authorized'
+            : ` (campaign ${inspection.existingCampaign.campaignId} already materialized)`),
+      );
+      io.out(
+        `${LOG_TAG} dry-run preview only — no campaign, no DNS, no SMTP, no assessment, no database write; ` +
+          'execution requires separate authorization',
+      );
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
+}
+
+async function runManifestCreate(
+  parsed: ParsedBatchCliArgs,
+  deps: BatchCliDependencies,
+  io: BatchCliIo,
+): Promise<number> {
+  const clock = deps.clock ?? Date.now;
+  const dbPath = databasePathFor(parsed);
+  requireExistingDatabase(dbPath);
+  const nowMs = clock();
+  // Pure byte/sidecar/schema validation before opening a writable connection.
+  const loaded = loadApprovedManifest(parsed.manifestPath!, {
+    approval: deps.manifestApproval,
+  });
+  const store = openWritable(dbPath);
+  try {
+    const result = createManifestBoundCampaign(store, loaded, {
+      nowMs,
+      campaignId: (deps.campaignIdFactory ?? newCampaignId)(nowMs),
+    });
+    const progress = store.getAssessmentCampaignProgress(result.campaign.campaignId, { nowMs });
+    const payload = {
+      mode: 'manifest-create',
+      execute: false,
+      created: result.created,
+      action: result.created ? 'created-ready-campaign' : 'idempotent-existing-campaign',
+      campaignId: result.campaign.campaignId,
+      status: result.campaign.status,
+      ...manifestSummaryPayload(result.inspection),
+      progress,
+      executionAuthorized: false,
+      executed: false,
+      dnsPerformed: false,
+      smtpAttempted: false,
+      assessmentsPersisted: 0,
+    };
+    if (parsed.json) {
+      io.out(JSON.stringify(payload, null, 2));
+    } else {
+      io.out(
+        `${LOG_TAG} ${result.created ? 'created' : 'reused'} manifest campaign ${result.campaign.campaignId} ` +
+          `[${result.campaign.status}] with ${result.inspection.subjects.length} PENDING item(s)` +
+          ` (${loaded.selectedKindCounts.root_domain} root_domain / ${loaded.selectedKindCounts.exact_host} exact_host)`,
+      );
+      printProgress(progress, io);
+      io.out(
+        `${LOG_TAG} manifest ${loaded.sha256} fingerprint=${loaded.manifestFingerprint} ` +
+          `snapshot=${loaded.source.snapshotId} artifact=${loaded.source.artifactSha256}`,
+      );
+      io.out(
+        `${LOG_TAG} READY/PENDING only — no runner, no claim, no DNS, no SMTP, no assessment; ` +
+          'execution requires separate operator authorization',
+      );
+    }
+    return 0;
+  } finally {
+    store.close();
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -931,6 +1160,12 @@ async function runResumePreview(
         `unknown campaign "${parsed.resumeId}" in "${dbPath}"`,
       );
     }
+    if (campaign.manifestSha256 !== null) {
+      throw new VerificationUsageError(
+        'MANIFEST_CAMPAIGN_EXECUTION_LOCKED',
+        `manifest-bound campaign "${campaign.campaignId}" cannot be resumed; use --status; execution requires separate authorization`,
+      );
+    }
     const progress = store.getAssessmentCampaignProgress(parsed.resumeId!, {
       nowMs: (deps.clock ?? Date.now)(),
     });
@@ -1120,6 +1355,12 @@ async function executeResume(
         `unknown campaign "${parsed.resumeId}" in "${dbPath}"`,
       );
     }
+    if (campaign.manifestSha256 !== null) {
+      throw new VerificationUsageError(
+        'MANIFEST_CAMPAIGN_EXECUTION_LOCKED',
+        `manifest-bound campaign "${campaign.campaignId}" cannot be resumed or retried; execution requires separate authorization`,
+      );
+    }
 
     if (parsed.retryFailed) {
       const retry = store.prepareAssessmentCampaignRetry({
@@ -1238,6 +1479,11 @@ async function dispatch(
   deps: BatchCliDependencies,
   io: BatchCliIo,
 ): Promise<number> {
+  if (parsed.manifestPath !== undefined) {
+    return parsed.createCampaign
+      ? runManifestCreate(parsed, deps, io)
+      : runManifestPreview(parsed, deps, io);
+  }
   if (parsed.statusId !== undefined) {
     return runStatus(parsed, deps, io);
   }
@@ -1277,8 +1523,13 @@ export async function runBatchCli(
   try {
     return await dispatch(parsed, deps, io);
   } catch (error) {
-    const code = error instanceof VerificationUsageError ? 2 : 1;
-    io.err(`${LOG_TAG} batch command failed: ${errorText(error)}`);
+    const isUsage = error instanceof VerificationUsageError;
+    const code = isUsage ? 2 : 1;
+    io.err(
+      `${LOG_TAG} batch command failed` +
+        (isUsage ? ` (${(error as VerificationUsageError).code})` : '') +
+        `: ${errorText(error)}`,
+    );
     return code;
   }
 }
