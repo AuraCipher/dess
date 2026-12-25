@@ -2787,9 +2787,11 @@ export class LocalStore {
 
   /* Phase 6I: resumable assessment campaigns (§8.25). */
   private stmtInsertAssessmentCampaign!: Database.Statement;
-  private stmtInsertManifestAssessmentCampaign!: Database.Statement;
+  private stmtInsertAssessmentCampaignItem!: Database.Statement;
+  private stmtInsertManifestAssessmentCampaign: Database.Statement | null = null;
+  private stmtInsertManifestAssessmentCampaignItem: Database.Statement | null = null;
   private stmtSelectAssessmentCampaign!: Database.Statement;
-  private stmtSelectAssessmentCampaignByManifest!: Database.Statement;
+  private stmtSelectAssessmentCampaignByManifest: Database.Statement | null = null;
   private stmtUpdateAssessmentCampaignRunning!: Database.Statement;
   private stmtUpdateAssessmentCampaignPaused!: Database.Statement;
   private stmtUpdateAssessmentCampaignCompleted!: Database.Statement;
@@ -2797,7 +2799,6 @@ export class LocalStore {
   private stmtTouchAssessmentCampaign!: Database.Statement;
   private stmtNoteAssessmentCampaignFailure!: Database.Statement;
   private stmtIncrementCampaignRetryGeneration!: Database.Statement;
-  private stmtInsertAssessmentCampaignItem!: Database.Statement;
   private stmtSelectAssessmentCampaignItem!: Database.Statement;
   private stmtListAssessmentCampaignItems!: Database.Statement;
   private stmtSelectNextAssessmentCampaignItem!: Database.Statement;
@@ -5292,9 +5293,6 @@ export class LocalStore {
           now,
           now,
           null,
-          null,
-          null,
-          null,
         );
       });
     });
@@ -5308,6 +5306,7 @@ export class LocalStore {
   ): AssessmentCampaignRecord | null {
     this.assertOpen();
     const hash = requireSha256(manifestSha256, 'manifestSha256');
+    if (this.stmtSelectAssessmentCampaignByManifest === null) return null;
     const row = this.stmtSelectAssessmentCampaignByManifest.get(hash) as
       | AssessmentCampaignRow
       | undefined;
@@ -5326,6 +5325,12 @@ export class LocalStore {
     input: CreateManifestAssessmentCampaignInput,
   ): CreateManifestAssessmentCampaignResult {
     this.assertWritable();
+    if (
+      this.stmtInsertManifestAssessmentCampaign === null ||
+      this.stmtInsertManifestAssessmentCampaignItem === null
+    ) {
+      throw new Error(`${LOG_TAG} manifest campaign schema migration is unavailable`);
+    }
     if (input === null || typeof input !== 'object' || Array.isArray(input)) {
       throw new TypeError(`${LOG_TAG} manifest campaign input must be an object`);
     }
@@ -5400,7 +5405,7 @@ export class LocalStore {
     }
 
     const insert = this.db.transaction(() => {
-      this.stmtInsertManifestAssessmentCampaign.run(
+      this.stmtInsertManifestAssessmentCampaign!.run(
         campaignId,
         'SOURCE_SNAPSHOT',
         'READY',
@@ -5430,7 +5435,7 @@ export class LocalStore {
         manifest.expectedCount,
       );
       normalized.forEach((candidate, position) => {
-        this.stmtInsertAssessmentCampaignItem.run(
+        this.stmtInsertManifestAssessmentCampaignItem!.run(
           campaignId,
           candidate.canonicalHostname,
           position,
@@ -6385,22 +6390,8 @@ export class LocalStore {
         started_at, paused_at, completed_at, updated_at, last_failure_code
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    this.stmtInsertManifestAssessmentCampaign = this.db.prepare(`
-      INSERT INTO assessment_campaigns (
-        campaign_id, origin, status, source_ids, source_snapshot_ids,
-        input_file_sha256, selection_limit, available_count, selected_count,
-        truncated_count, force_reassess, retry_generation, created_at,
-        started_at, paused_at, completed_at, updated_at, last_failure_code,
-        manifest_sha256, manifest_fingerprint, manifest_schema_version,
-        manifest_source_id, manifest_snapshot_id, manifest_artifact_sha256,
-        manifest_scope, manifest_seed, manifest_expected_count
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
     this.stmtSelectAssessmentCampaign = this.db.prepare(
       'SELECT * FROM assessment_campaigns WHERE campaign_id = ?',
-    );
-    this.stmtSelectAssessmentCampaignByManifest = this.db.prepare(
-      'SELECT * FROM assessment_campaigns WHERE manifest_sha256 = ?',
     );
     this.stmtUpdateAssessmentCampaignRunning = this.db.prepare(`
       UPDATE assessment_campaigns
@@ -6441,9 +6432,8 @@ export class LocalStore {
         campaign_id, canonical_hostname, position, registrable_domain, origin,
         source_ids, source_snapshot_ids, source_refs, lineage_state, status,
         attempts, correlation_id, assessment_id, failure_code, claimed_at,
-        lease_expires_at, claim_token, created_at, updated_at, completed_at,
-        subject_kind, manifest_sha256, evidence_ref
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        lease_expires_at, claim_token, created_at, updated_at, completed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.stmtSelectAssessmentCampaignItem = this.db.prepare(
       'SELECT * FROM assessment_campaign_items WHERE campaign_id = ? AND canonical_hostname = ?',
@@ -6523,6 +6513,45 @@ export class LocalStore {
       `SELECT COUNT(*) AS n FROM assessment_campaign_items
        WHERE campaign_id = ? AND status = 'IN_PROGRESS' AND lease_expires_at <= ?`,
     );
+
+    /* Phase 6M.2: manifest-specific statements are prepared ONLY when the
+     * additive columns exist. Read-only preview on a pre-migration database
+     * must remain fully functional without applying any DDL. */
+    const campaignColumns = new Set(
+      (this.db.pragma('table_info(assessment_campaigns)') as Array<{ name: string }>).map(
+        (column) => column.name,
+      ),
+    );
+    const itemColumns = new Set(
+      (this.db.pragma('table_info(assessment_campaign_items)') as Array<{ name: string }>).map(
+        (column) => column.name,
+      ),
+    );
+    if (campaignColumns.has('manifest_sha256') && itemColumns.has('evidence_ref')) {
+      this.stmtInsertManifestAssessmentCampaign = this.db.prepare(`
+        INSERT INTO assessment_campaigns (
+          campaign_id, origin, status, source_ids, source_snapshot_ids,
+          input_file_sha256, selection_limit, available_count, selected_count,
+          truncated_count, force_reassess, retry_generation, created_at,
+          started_at, paused_at, completed_at, updated_at, last_failure_code,
+          manifest_sha256, manifest_fingerprint, manifest_schema_version,
+          manifest_source_id, manifest_snapshot_id, manifest_artifact_sha256,
+          manifest_scope, manifest_seed, manifest_expected_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      this.stmtInsertManifestAssessmentCampaignItem = this.db.prepare(`
+        INSERT INTO assessment_campaign_items (
+          campaign_id, canonical_hostname, position, registrable_domain, origin,
+          source_ids, source_snapshot_ids, source_refs, lineage_state, status,
+          attempts, correlation_id, assessment_id, failure_code, claimed_at,
+          lease_expires_at, claim_token, created_at, updated_at, completed_at,
+          subject_kind, manifest_sha256, evidence_ref
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      this.stmtSelectAssessmentCampaignByManifest = this.db.prepare(
+        'SELECT * FROM assessment_campaigns WHERE manifest_sha256 = ?',
+      );
+    }
   }
 
   private countRows(stmt: Database.Statement): number {
