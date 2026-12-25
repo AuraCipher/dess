@@ -1221,6 +1221,74 @@ function migrateTemporaryRestrictionsSchema(db: Database.Database): void {
   }
 }
 
+/**
+ * Phase 6M.2 forward-only migration: additive manifest identity and
+ * provenance columns. Existing campaign/assessment rows are never rewritten;
+ * every new column is nullable so historical campaigns remain valid and keep
+ * their exact lifecycle. The partial unique index is the manifest idempotency
+ * boundary and is safe to create on an already-populated database because all
+ * legacy rows have `manifest_sha256 = NULL`.
+ */
+function migrateAssessmentCampaignManifestSchema(db: Database.Database): void {
+  const campaignColumns = db.pragma('table_info(assessment_campaigns)') as Array<{ name: string }>;
+  const campaignPresent = new Set(campaignColumns.map((column) => column.name));
+  const addCampaignColumn = (name: string, definition: string): void => {
+    if (!campaignPresent.has(name)) {
+      db.exec(`ALTER TABLE assessment_campaigns ADD COLUMN ${name} ${definition}`);
+      campaignPresent.add(name);
+    }
+  };
+  addCampaignColumn(
+    'manifest_sha256',
+    'TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64)',
+  );
+  addCampaignColumn(
+    'manifest_fingerprint',
+    'TEXT CHECK (manifest_fingerprint IS NULL OR length(manifest_fingerprint) = 64)',
+  );
+  addCampaignColumn('manifest_schema_version', 'TEXT');
+  addCampaignColumn('manifest_source_id', 'TEXT');
+  addCampaignColumn('manifest_snapshot_id', 'TEXT');
+  addCampaignColumn(
+    'manifest_artifact_sha256',
+    'TEXT CHECK (manifest_artifact_sha256 IS NULL OR length(manifest_artifact_sha256) = 64)',
+  );
+  addCampaignColumn(
+    'manifest_scope',
+    "TEXT CHECK (manifest_scope IS NULL OR manifest_scope IN ('all','root_domain','exact_host'))",
+  );
+  addCampaignColumn('manifest_seed', 'TEXT');
+  addCampaignColumn(
+    'manifest_expected_count',
+    'INTEGER CHECK (manifest_expected_count IS NULL OR manifest_expected_count >= 0)',
+  );
+
+  const itemColumns = db.pragma('table_info(assessment_campaign_items)') as Array<{ name: string }>;
+  const itemPresent = new Set(itemColumns.map((column) => column.name));
+  const addItemColumn = (name: string, definition: string): void => {
+    if (!itemPresent.has(name)) {
+      db.exec(`ALTER TABLE assessment_campaign_items ADD COLUMN ${name} ${definition}`);
+      itemPresent.add(name);
+    }
+  };
+  addItemColumn(
+    'subject_kind',
+    "TEXT CHECK (subject_kind IS NULL OR subject_kind IN ('root_domain','exact_host'))",
+  );
+  addItemColumn(
+    'manifest_sha256',
+    'TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64)',
+  );
+  addItemColumn('evidence_ref', 'TEXT');
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_manifest_sha256
+      ON assessment_campaigns(manifest_sha256) WHERE manifest_sha256 IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_campaign_items_manifest
+      ON assessment_campaign_items(manifest_sha256, campaign_id) WHERE manifest_sha256 IS NOT NULL;
+  `);
+}
+
 /** Bulk-import normalizers: an entry that cannot be normalized counts as invalid. */
 function normalizeDomainEntry(entry: unknown): string | null {
   if (typeof entry !== 'string') return null;
@@ -1558,6 +1626,33 @@ export interface AssessmentCampaignCandidateInput {
   sourceSnapshotIds: readonly string[];
   sourceRefs: readonly SourceAssessmentRef[];
   lineageState: EvidenceLineageState;
+  /** Phase 6M.2: exact published subject kind; NULL for legacy campaigns. */
+  subjectKind?: SourceEntryKind | null;
+  /** Phase 6M.2: stable reference to the supporting evidence row. */
+  evidenceRef?: string | null;
+}
+
+/**
+ * Phase 6M.2 immutable campaign-level manifest identity. These values are
+ * copied verbatim from the approved frozen manifest and are never re-derived
+ * from current source state during persistence.
+ */
+export interface AssessmentCampaignManifestIdentity {
+  manifestSha256: string;
+  manifestFingerprint: string;
+  schemaVersion: string;
+  sourceId: string;
+  snapshotId: string;
+  artifactSha256: string;
+  scope: 'all' | 'root_domain' | 'exact_host';
+  seed: string;
+  expectedCount: number;
+}
+
+/** Manifest-bound candidate; every provenance field is mandatory. */
+export interface ManifestAssessmentCampaignCandidateInput extends AssessmentCampaignCandidateInput {
+  subjectKind: SourceEntryKind;
+  evidenceRef: string;
 }
 
 /** Campaign creation request; inserts the campaign and ALL items atomically. */
@@ -1573,6 +1668,24 @@ export interface CreateAssessmentCampaignInput {
   /** Operator-input bytes hash; required for OPERATOR_INPUT, forbidden otherwise. */
   inputFileSha256?: string | null;
   nowMs?: number;
+}
+
+/** Manifest-bound campaign creation request (READY, non-executing). */
+export interface CreateManifestAssessmentCampaignInput {
+  campaignId: string;
+  manifest: AssessmentCampaignManifestIdentity;
+  candidates: readonly ManifestAssessmentCampaignCandidateInput[];
+  /** Frozen eligible population before the manifest selection bound. */
+  availableCount: number;
+  /** The manifest's explicit sample size. */
+  selectionLimit: number;
+  nowMs?: number;
+}
+
+export interface CreateManifestAssessmentCampaignResult {
+  campaign: AssessmentCampaignRecord;
+  /** false when the exact manifest was already materialized (idempotent). */
+  created: boolean;
 }
 
 /** Persisted campaign metadata (no candidate payload is exposed here). */
@@ -1595,6 +1708,16 @@ export interface AssessmentCampaignRecord {
   completedAt: number | null;
   updatedAt: number;
   lastFailureCode: string | null;
+  /** Phase 6M.2 manifest identity; all NULL for legacy campaigns. */
+  manifestSha256: string | null;
+  manifestFingerprint: string | null;
+  manifestSchemaVersion: string | null;
+  manifestSourceId: string | null;
+  manifestSnapshotId: string | null;
+  manifestArtifactSha256: string | null;
+  manifestScope: 'all' | 'root_domain' | 'exact_host' | null;
+  manifestSeed: string | null;
+  manifestExpectedCount: number | null;
 }
 
 /** One frozen per-candidate checkpoint. */
@@ -1621,6 +1744,12 @@ export interface AssessmentCampaignItemRecord {
   createdAt: number;
   updatedAt: number;
   completedAt: number | null;
+  /** Phase 6M.2: exact subject kind; NULL for legacy items. */
+  subjectKind: SourceEntryKind | null;
+  /** Phase 6M.2: campaign manifest binding; NULL for legacy items. */
+  manifestSha256: string | null;
+  /** Phase 6M.2: source_domain_evidence row reference; NULL for legacy items. */
+  evidenceRef: string | null;
 }
 
 /** Persistent progress projection; never derived from in-memory counters alone. */
@@ -1630,6 +1759,8 @@ export interface AssessmentCampaignProgress {
   status: AssessmentCampaignStatus;
   sourceIds: string[];
   sourceSnapshotIds: string[];
+  /** Phase 6M.2 manifest binding; NULL for legacy campaigns. */
+  manifestSha256: string | null;
   totalItems: number;
   pending: number;
   inProgress: number;
@@ -1776,6 +1907,15 @@ interface AssessmentCampaignRow {
   completed_at: number | null;
   updated_at: number;
   last_failure_code: string | null;
+  manifest_sha256: string | null;
+  manifest_fingerprint: string | null;
+  manifest_schema_version: string | null;
+  manifest_source_id: string | null;
+  manifest_snapshot_id: string | null;
+  manifest_artifact_sha256: string | null;
+  manifest_scope: string | null;
+  manifest_seed: string | null;
+  manifest_expected_count: number | null;
 }
 
 interface AssessmentCampaignItemRow {
@@ -1799,6 +1939,9 @@ interface AssessmentCampaignItemRow {
   created_at: number;
   updated_at: number;
   completed_at: number | null;
+  subject_kind: string | null;
+  manifest_sha256: string | null;
+  evidence_ref: string | null;
 }
 
 const ASSESSMENT_OUTCOMES: ReadonlySet<string> = new Set<DomainAssessmentOutcome>([
@@ -2003,11 +2146,79 @@ function requireNullableSha256(value: unknown, kind: string): string | null {
   return value;
 }
 
+function requireSha256(value: unknown, kind: string): string {
+  const normalized = requireNullableSha256(value, kind);
+  if (normalized === null) {
+    throw new Error(`${LOG_TAG} ${kind} is required`);
+  }
+  return normalized;
+}
+
+function requireNullableManifestScope(
+  value: unknown,
+): 'all' | 'root_domain' | 'exact_host' | null {
+  if (value === null || value === undefined) return null;
+  if (value === 'all' || value === 'root_domain' || value === 'exact_host') return value;
+  throw new Error(`${LOG_TAG} manifest_scope must be "all", "root_domain" or "exact_host"`);
+}
+
+function requireManifestSubjectKind(value: unknown): SourceEntryKind {
+  const normalized = requireNullableSubjectKind(value);
+  if (normalized === null) {
+    throw new Error(`${LOG_TAG} manifest-bound candidates require an explicit subjectKind`);
+  }
+  return normalized;
+}
+
+function requireManifestEvidenceRef(value: unknown): string {
+  const normalized = requireNullableEvidenceRef(value);
+  if (normalized === null) {
+    throw new Error(`${LOG_TAG} manifest-bound candidates require an explicit evidenceRef`);
+  }
+  return normalized;
+}
+
+function normalizeManifestIdentity(input: unknown): AssessmentCampaignManifestIdentity {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw new TypeError(`${LOG_TAG} manifest identity must be an object`);
+  }
+  const value = input as Partial<AssessmentCampaignManifestIdentity>;
+  const manifestSha256 = requireSha256(value.manifestSha256, 'manifestSha256');
+  const manifestFingerprint = requireSha256(value.manifestFingerprint, 'manifestFingerprint');
+  const schemaVersion = requireNonEmptyString(value.schemaVersion, 'schemaVersion', 128);
+  const sourceId = requireNonEmptyString(value.sourceId, 'manifest.sourceId', 128);
+  const snapshotId = requireNonEmptyString(value.snapshotId, 'manifest.snapshotId', 128);
+  const artifactSha256 = requireSha256(value.artifactSha256, 'manifest.artifactSha256');
+  const scope = requireNullableManifestScope(value.scope);
+  if (scope === null) {
+    throw new Error(`${LOG_TAG} manifest.scope is required`);
+  }
+  const seed = requireNonEmptyString(value.seed, 'manifest.seed', 512);
+  const expectedCount = requirePositiveInteger(value.expectedCount, 'manifest.expectedCount');
+  return {
+    manifestSha256,
+    manifestFingerprint,
+    schemaVersion,
+    sourceId,
+    snapshotId,
+    artifactSha256,
+    scope,
+    seed,
+    expectedCount,
+  };
+}
+
 function requireCampaignOrigin(value: unknown): AssessmentCampaignOrigin {
   if (typeof value !== 'string' || !CAMPAIGN_ORIGINS.has(value)) {
     throw new Error(`${LOG_TAG} campaign origin "${String(value)}" is not a known origin`);
   }
   return value as AssessmentCampaignOrigin;
+}
+
+function isSqliteUniqueConstraintError(cause: unknown): boolean {
+  if (typeof cause !== 'object' || cause === null) return false;
+  const code = (cause as { code?: unknown }).code;
+  return code === 'SQLITE_CONSTRAINT_UNIQUE' || code === 'SQLITE_CONSTRAINT_PRIMARYKEY';
 }
 
 function requireCampaignStatus(value: unknown): AssessmentCampaignStatus {
@@ -2040,6 +2251,24 @@ interface NormalizedCampaignCandidate {
   sourceSnapshotIds: string[];
   sourceRefs: SourceAssessmentRef[];
   lineageState: EvidenceLineageState;
+  subjectKind: SourceEntryKind | null;
+  evidenceRef: string | null;
+}
+
+function requireNullableSubjectKind(value: unknown): SourceEntryKind | null {
+  if (value === undefined || value === null) return null;
+  if (value === 'root_domain' || value === 'exact_host') return value;
+  throw new Error(`${LOG_TAG} subjectKind must be "root_domain" or "exact_host"`);
+}
+
+function requireNullableEvidenceRef(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !/^source_domain_evidence:[1-9][0-9]*$/u.test(value)) {
+    throw new Error(
+      `${LOG_TAG} evidenceRef must reference one source_domain_evidence row (source_domain_evidence:<rowid>)`,
+    );
+  }
+  return value;
 }
 
 function normalizeCampaignCandidate(
@@ -2058,6 +2287,8 @@ function normalizeCampaignCandidate(
     );
   }
   const lineageState = requireEvidenceLineageState(input.lineageState);
+  const subjectKind = requireNullableSubjectKind(input.subjectKind);
+  const evidenceRef = requireNullableEvidenceRef(input.evidenceRef);
   if (origin === 'OPERATOR_INPUT') {
     if (!isOperatorInputOriginSourceIds(sourceIds)) {
       throw new Error(`${LOG_TAG} operator-input campaigns require the explicit operator origin marker`);
@@ -2071,6 +2302,11 @@ function normalizeCampaignCandidate(
     if (!Array.isArray(input.sourceRefs) || input.sourceRefs.length !== 0) {
       throw new Error(`${LOG_TAG} operator-input candidates must not carry sourceRefs`);
     }
+    if (subjectKind !== null || evidenceRef !== null) {
+      throw new Error(
+        `${LOG_TAG} operator-input candidates cannot claim a subject kind or evidence reference`,
+      );
+    }
     return {
       canonicalHostname,
       registrableDomain,
@@ -2078,6 +2314,8 @@ function normalizeCampaignCandidate(
       sourceSnapshotIds: [],
       sourceRefs: [],
       lineageState,
+      subjectKind: null,
+      evidenceRef: null,
     };
   }
 
@@ -2110,6 +2348,8 @@ function normalizeCampaignCandidate(
     sourceSnapshotIds,
     sourceRefs,
     lineageState,
+    subjectKind,
+    evidenceRef,
   };
 }
 
@@ -2169,6 +2409,19 @@ function mapCampaignRow(row: AssessmentCampaignRow): AssessmentCampaignRecord {
     completedAt: row.completed_at === null ? null : Number(row.completed_at),
     updatedAt: Number(row.updated_at),
     lastFailureCode: row.last_failure_code,
+    manifestSha256: requireNullableSha256(row.manifest_sha256, 'manifest_sha256'),
+    manifestFingerprint: requireNullableSha256(row.manifest_fingerprint, 'manifest_fingerprint'),
+    manifestSchemaVersion: row.manifest_schema_version,
+    manifestSourceId: row.manifest_source_id,
+    manifestSnapshotId: row.manifest_snapshot_id,
+    manifestArtifactSha256: requireNullableSha256(
+      row.manifest_artifact_sha256,
+      'manifest_artifact_sha256',
+    ),
+    manifestScope: requireNullableManifestScope(row.manifest_scope),
+    manifestSeed: row.manifest_seed,
+    manifestExpectedCount:
+      row.manifest_expected_count === null ? null : Number(row.manifest_expected_count),
   };
 }
 
@@ -2196,6 +2449,9 @@ function mapCampaignItemRow(row: AssessmentCampaignItemRow): AssessmentCampaignI
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     completedAt: row.completed_at === null ? null : Number(row.completed_at),
+    subjectKind: requireNullableSubjectKind(row.subject_kind),
+    manifestSha256: requireNullableSha256(row.manifest_sha256, 'manifest_sha256'),
+    evidenceRef: requireNullableEvidenceRef(row.evidence_ref),
   };
 }
 
@@ -2531,7 +2787,9 @@ export class LocalStore {
 
   /* Phase 6I: resumable assessment campaigns (§8.25). */
   private stmtInsertAssessmentCampaign!: Database.Statement;
+  private stmtInsertManifestAssessmentCampaign!: Database.Statement;
   private stmtSelectAssessmentCampaign!: Database.Statement;
+  private stmtSelectAssessmentCampaignByManifest!: Database.Statement;
   private stmtUpdateAssessmentCampaignRunning!: Database.Statement;
   private stmtUpdateAssessmentCampaignPaused!: Database.Statement;
   private stmtUpdateAssessmentCampaignCompleted!: Database.Statement;
@@ -2601,6 +2859,7 @@ export class LocalStore {
         db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
         db.exec(readFileSync(this.schemaPath, 'utf8'));
         migrateTemporaryRestrictionsSchema(db);
+        migrateAssessmentCampaignManifestSchema(db);
       }
     } catch (cause) {
       try { db?.close(); } catch { /* best effort during failure handling */ }
@@ -5033,11 +5292,263 @@ export class LocalStore {
           now,
           now,
           null,
+          null,
+          null,
+          null,
         );
       });
     });
     create();
     return this.getAssessmentCampaign(campaignId)!;
+  }
+
+  /** Manifest-bound campaign lookup by exact-byte SHA-256 (idempotency key). */
+  public getAssessmentCampaignByManifestSha256(
+    manifestSha256: string,
+  ): AssessmentCampaignRecord | null {
+    this.assertOpen();
+    const hash = requireSha256(manifestSha256, 'manifestSha256');
+    const row = this.stmtSelectAssessmentCampaignByManifest.get(hash) as
+      | AssessmentCampaignRow
+      | undefined;
+    return row ? mapCampaignRow(row) : null;
+  }
+
+  /**
+   * Phase 6M.2: materialize ONE frozen manifest as a READY, non-executing
+   * campaign with exactly `manifest.expectedCount` PENDING items in a single
+   * transaction. The partial unique index on `manifest_sha256` is the
+   * database-enforced idempotency boundary: a repeat returns the committed
+   * campaign (after verifying every manifest/candidate field) and a concurrent
+   * duplicate loses the race without creating a second campaign.
+   */
+  public createManifestAssessmentCampaign(
+    input: CreateManifestAssessmentCampaignInput,
+  ): CreateManifestAssessmentCampaignResult {
+    this.assertWritable();
+    if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+      throw new TypeError(`${LOG_TAG} manifest campaign input must be an object`);
+    }
+    const campaignId = requireNonEmptyString(input.campaignId, 'campaignId', 128);
+    const manifest = normalizeManifestIdentity(input.manifest);
+    const now = resolveNow(input.nowMs, 'nowMs');
+    if (!Array.isArray(input.candidates) || input.candidates.length !== manifest.expectedCount) {
+      throw new Error(
+        `${LOG_TAG} manifest campaign requires exactly ${manifest.expectedCount} frozen candidates`,
+      );
+    }
+    if (input.candidates.length > MAX_CAMPAIGN_ITEMS) {
+      throw new Error(`${LOG_TAG} a campaign must not contain more than ${MAX_CAMPAIGN_ITEMS} candidates`);
+    }
+    const availableCount = requireNonNegativeInteger(input.availableCount, 'availableCount');
+    const selectionLimit = requirePositiveInteger(input.selectionLimit, 'selectionLimit');
+    if (selectionLimit !== manifest.expectedCount) {
+      throw new Error(`${LOG_TAG} manifest selectionLimit must equal the expected sample count`);
+    }
+    if (availableCount < manifest.expectedCount) {
+      throw new Error(`${LOG_TAG} availableCount must not be smaller than the frozen sample`);
+    }
+
+    const normalized = input.candidates
+      .map((candidate) => {
+        const item = normalizeCampaignCandidate(candidate, 'SOURCE_SNAPSHOT');
+        const subjectKind = requireManifestSubjectKind(item.subjectKind);
+        const evidenceRef = requireManifestEvidenceRef(item.evidenceRef);
+        if (
+          item.sourceIds.length !== 1 ||
+          item.sourceIds[0] !== manifest.sourceId ||
+          item.sourceSnapshotIds.length !== 1 ||
+          item.sourceSnapshotIds[0] !== manifest.snapshotId
+        ) {
+          throw new Error(`${LOG_TAG} manifest campaign item provenance does not match its manifest`);
+        }
+        if (
+          item.sourceRefs.length !== 1 ||
+          item.sourceRefs[0].sourceId !== manifest.sourceId ||
+          item.sourceRefs[0].snapshotId !== manifest.snapshotId ||
+          item.sourceRefs[0].artifactSha256 !== manifest.artifactSha256
+        ) {
+          throw new Error(`${LOG_TAG} manifest campaign source reference does not match its manifest`);
+        }
+        return { ...item, subjectKind, evidenceRef };
+      })
+      .sort((a, b) => (a.canonicalHostname < b.canonicalHostname ? -1 : a.canonicalHostname > b.canonicalHostname ? 1 : 0));
+
+    const seenHostnames = new Set<string>();
+    const seenEvidenceRefs = new Set<string>();
+    for (const candidate of normalized) {
+      if (seenHostnames.has(candidate.canonicalHostname)) {
+        throw new Error(`${LOG_TAG} manifest campaign candidates must be unique by exact hostname`);
+      }
+      if (seenEvidenceRefs.has(candidate.evidenceRef)) {
+        throw new Error(`${LOG_TAG} manifest campaign evidence references must be unique`);
+      }
+      seenHostnames.add(candidate.canonicalHostname);
+      seenEvidenceRefs.add(candidate.evidenceRef);
+    }
+
+    const existing = this.getAssessmentCampaignByManifestSha256(manifest.manifestSha256);
+    if (existing !== null) {
+      this.assertManifestCampaignMatches(
+        existing,
+        manifest,
+        normalized,
+        availableCount,
+        selectionLimit,
+      );
+      return { campaign: existing, created: false };
+    }
+
+    const insert = this.db.transaction(() => {
+      this.stmtInsertManifestAssessmentCampaign.run(
+        campaignId,
+        'SOURCE_SNAPSHOT',
+        'READY',
+        JSON.stringify([manifest.sourceId]),
+        JSON.stringify([manifest.snapshotId]),
+        null,
+        selectionLimit,
+        availableCount,
+        normalized.length,
+        availableCount - normalized.length,
+        0,
+        0,
+        now,
+        null,
+        null,
+        null,
+        now,
+        null,
+        manifest.manifestSha256,
+        manifest.manifestFingerprint,
+        manifest.schemaVersion,
+        manifest.sourceId,
+        manifest.snapshotId,
+        manifest.artifactSha256,
+        manifest.scope,
+        manifest.seed,
+        manifest.expectedCount,
+      );
+      normalized.forEach((candidate, position) => {
+        this.stmtInsertAssessmentCampaignItem.run(
+          campaignId,
+          candidate.canonicalHostname,
+          position,
+          candidate.registrableDomain,
+          'SOURCE_SNAPSHOT',
+          JSON.stringify(candidate.sourceIds),
+          JSON.stringify(candidate.sourceSnapshotIds),
+          JSON.stringify(candidate.sourceRefs),
+          candidate.lineageState,
+          'PENDING',
+          0,
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          now,
+          now,
+          null,
+          candidate.subjectKind,
+          manifest.manifestSha256,
+          candidate.evidenceRef,
+        );
+      });
+    });
+
+    try {
+      insert();
+    } catch (cause) {
+      if (isSqliteUniqueConstraintError(cause)) {
+        const committed = this.getAssessmentCampaignByManifestSha256(manifest.manifestSha256);
+        if (committed !== null) {
+          this.assertManifestCampaignMatches(
+            committed,
+            manifest,
+            normalized,
+            availableCount,
+            selectionLimit,
+          );
+          return { campaign: committed, created: false };
+        }
+      }
+      throw cause;
+    }
+    return { campaign: this.getAssessmentCampaign(campaignId)!, created: true };
+  }
+
+  /**
+   * Phase 6M.2 execution gate. A manifest-created campaign is READY/PENDING
+   * orchestration state only: default execution, recovery, expired-lease
+   * recovery, generic resume and retry-failed cannot claim or mutate it until
+   * a separate future authorization path exists.
+   */
+  private assertNotManifestCampaign(campaign: AssessmentCampaignRecord): void {
+    if (campaign.manifestSha256 !== null) {
+      throw new Error(
+        `${LOG_TAG} manifest-bound campaign "${campaign.campaignId}" is execution-locked ` +
+          `for manifest ${campaign.manifestSha256}; no default runner, recovery, resume or retry may claim it`,
+      );
+    }
+  }
+
+  /** Verify that an existing campaign is the exact materialization of a manifest. */
+  private assertManifestCampaignMatches(
+    campaign: AssessmentCampaignRecord,
+    manifest: AssessmentCampaignManifestIdentity,
+    expected: readonly (NormalizedCampaignCandidate & {
+      subjectKind: SourceEntryKind;
+      evidenceRef: string;
+    })[],
+    availableCount: number,
+    selectionLimit: number,
+  ): void {
+    const conflict = (field: string): Error =>
+      new Error(`${LOG_TAG} existing campaign for manifest ${manifest.manifestSha256} conflicts on ${field}`);
+    if (campaign.manifestSha256 !== manifest.manifestSha256) throw conflict('manifestSha256');
+    if (campaign.manifestFingerprint !== manifest.manifestFingerprint) throw conflict('manifestFingerprint');
+    if (campaign.manifestSchemaVersion !== manifest.schemaVersion) throw conflict('manifestSchemaVersion');
+    if (campaign.manifestSourceId !== manifest.sourceId) throw conflict('manifestSourceId');
+    if (campaign.manifestSnapshotId !== manifest.snapshotId) throw conflict('manifestSnapshotId');
+    if (campaign.manifestArtifactSha256 !== manifest.artifactSha256) throw conflict('manifestArtifactSha256');
+    if (campaign.manifestScope !== manifest.scope) throw conflict('manifestScope');
+    if (campaign.manifestSeed !== manifest.seed) throw conflict('manifestSeed');
+    if (campaign.manifestExpectedCount !== manifest.expectedCount) throw conflict('manifestExpectedCount');
+    if (campaign.origin !== 'SOURCE_SNAPSHOT') throw conflict('origin');
+    if (campaign.inputFileSha256 !== null) throw conflict('inputFileSha256');
+    if (campaign.forceReassess) throw conflict('forceReassess');
+    if (JSON.stringify(campaign.sourceIds) !== JSON.stringify([manifest.sourceId])) throw conflict('sourceIds');
+    if (JSON.stringify(campaign.sourceSnapshotIds) !== JSON.stringify([manifest.snapshotId])) {
+      throw conflict('sourceSnapshotIds');
+    }
+    if (campaign.availableCount !== availableCount) throw conflict('availableCount');
+    if (campaign.selectionLimit !== selectionLimit) throw conflict('selectionLimit');
+    if (campaign.selectedCount !== manifest.expectedCount) throw conflict('selectedCount');
+    if (campaign.truncatedCount !== availableCount - manifest.expectedCount) throw conflict('truncatedCount');
+
+    const items = this.listAssessmentCampaignItems(campaign.campaignId, MAX_CAMPAIGN_ITEMS);
+    if (items.length !== expected.length) throw conflict('itemCount');
+    for (let index = 0; index < expected.length; index += 1) {
+      const item = items[index];
+      const want = expected[index];
+      if (item.canonicalHostname !== want.canonicalHostname) throw conflict(`item[${index}].hostname`);
+      if (item.position !== index) throw conflict(`item[${index}].position`);
+      if (item.registrableDomain !== want.registrableDomain) throw conflict(`item[${index}].registrableDomain`);
+      if (item.origin !== 'SOURCE_SNAPSHOT') throw conflict(`item[${index}].origin`);
+      if (JSON.stringify(item.sourceIds) !== JSON.stringify(want.sourceIds)) throw conflict(`item[${index}].sourceIds`);
+      if (JSON.stringify(item.sourceSnapshotIds) !== JSON.stringify(want.sourceSnapshotIds)) {
+        throw conflict(`item[${index}].sourceSnapshotIds`);
+      }
+      if (canonicalSourceRefsJson(item.sourceRefs) !== canonicalSourceRefsJson(want.sourceRefs)) {
+        throw conflict(`item[${index}].sourceRefs`);
+      }
+      if (item.lineageState !== want.lineageState) throw conflict(`item[${index}].lineageState`);
+      if (item.subjectKind !== want.subjectKind) throw conflict(`item[${index}].subjectKind`);
+      if (item.manifestSha256 !== manifest.manifestSha256) throw conflict(`item[${index}].manifestSha256`);
+      if (item.evidenceRef !== want.evidenceRef) throw conflict(`item[${index}].evidenceRef`);
+    }
   }
 
   /** Campaign metadata by ID; null when unknown. */
@@ -5094,6 +5605,7 @@ export class LocalStore {
       status: campaign.status,
       sourceIds: [...campaign.sourceIds],
       sourceSnapshotIds: [...campaign.sourceSnapshotIds],
+      manifestSha256: campaign.manifestSha256,
       totalItems: campaign.selectedCount,
       pending: byStatus.get('PENDING') ?? 0,
       inProgress,
@@ -5122,6 +5634,7 @@ export class LocalStore {
     return this.db.transaction(() => {
       const campaign = this.getAssessmentCampaign(id);
       if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      this.assertNotManifestCampaign(campaign);
       if (campaign.status === 'COMPLETED' || campaign.status === 'COMPLETED_WITH_ERRORS' || campaign.status === 'FAILED') {
         throw new Error(`${LOG_TAG} terminal campaign "${id}" cannot be resumed`);
       }
@@ -5217,6 +5730,7 @@ export class LocalStore {
     return this.db.transaction(() => {
       const campaign = this.getAssessmentCampaign(id);
       if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      this.assertNotManifestCampaign(campaign);
       if (campaign.status === 'RUNNING') {
         throw new Error(`${LOG_TAG} campaign "${id}" is running; pause or finish it before retrying failures`);
       }
@@ -5244,6 +5758,7 @@ export class LocalStore {
     return this.db.transaction(() => {
       const campaign = this.getAssessmentCampaign(id);
       if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      this.assertNotManifestCampaign(campaign);
       const changes = this.stmtRecoverExpiredCampaignClaims.run(now, id, now).changes;
       if (changes > 0) this.stmtTouchAssessmentCampaign.run(now, id);
       return changes;
@@ -5278,6 +5793,7 @@ export class LocalStore {
     return this.db.transaction(() => {
       const campaign = this.getAssessmentCampaign(id);
       if (campaign === null) throw new Error(`${LOG_TAG} unknown campaign "${id}"`);
+      this.assertNotManifestCampaign(campaign);
       if (campaign.status !== 'RUNNING') {
         throw new Error(`${LOG_TAG} campaign "${id}" is not running (status ${campaign.status})`);
       }
@@ -5869,8 +6385,22 @@ export class LocalStore {
         started_at, paused_at, completed_at, updated_at, last_failure_code
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    this.stmtInsertManifestAssessmentCampaign = this.db.prepare(`
+      INSERT INTO assessment_campaigns (
+        campaign_id, origin, status, source_ids, source_snapshot_ids,
+        input_file_sha256, selection_limit, available_count, selected_count,
+        truncated_count, force_reassess, retry_generation, created_at,
+        started_at, paused_at, completed_at, updated_at, last_failure_code,
+        manifest_sha256, manifest_fingerprint, manifest_schema_version,
+        manifest_source_id, manifest_snapshot_id, manifest_artifact_sha256,
+        manifest_scope, manifest_seed, manifest_expected_count
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
     this.stmtSelectAssessmentCampaign = this.db.prepare(
       'SELECT * FROM assessment_campaigns WHERE campaign_id = ?',
+    );
+    this.stmtSelectAssessmentCampaignByManifest = this.db.prepare(
+      'SELECT * FROM assessment_campaigns WHERE manifest_sha256 = ?',
     );
     this.stmtUpdateAssessmentCampaignRunning = this.db.prepare(`
       UPDATE assessment_campaigns
@@ -5911,8 +6441,9 @@ export class LocalStore {
         campaign_id, canonical_hostname, position, registrable_domain, origin,
         source_ids, source_snapshot_ids, source_refs, lineage_state, status,
         attempts, correlation_id, assessment_id, failure_code, claimed_at,
-        lease_expires_at, claim_token, created_at, updated_at, completed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        lease_expires_at, claim_token, created_at, updated_at, completed_at,
+        subject_kind, manifest_sha256, evidence_ref
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     this.stmtSelectAssessmentCampaignItem = this.db.prepare(
       'SELECT * FROM assessment_campaign_items WHERE campaign_id = ? AND canonical_hostname = ?',

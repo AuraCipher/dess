@@ -206,6 +206,10 @@ describe('Phase 6I.1 — campaign schema and frozen creation', () => {
           'input_file_sha256', 'selection_limit', 'available_count', 'selected_count',
           'truncated_count', 'force_reassess', 'retry_generation', 'created_at',
           'started_at', 'paused_at', 'completed_at', 'updated_at', 'last_failure_code',
+          // Phase 6M.2 additive manifest identity (nullable for legacy campaigns).
+          'manifest_sha256', 'manifest_fingerprint', 'manifest_schema_version',
+          'manifest_source_id', 'manifest_snapshot_id', 'manifest_artifact_sha256',
+          'manifest_scope', 'manifest_seed', 'manifest_expected_count',
         ]);
         expect(
           (raw.prepare("PRAGMA table_info('assessment_campaign_items')").all() as Array<{ name: string }>).map(
@@ -216,6 +220,8 @@ describe('Phase 6I.1 — campaign schema and frozen creation', () => {
           'source_ids', 'source_snapshot_ids', 'source_refs', 'lineage_state', 'status',
           'attempts', 'correlation_id', 'assessment_id', 'failure_code', 'claimed_at',
           'lease_expires_at', 'claim_token', 'created_at', 'updated_at', 'completed_at',
+          // Phase 6M.2 additive per-item manifest provenance.
+          'subject_kind', 'manifest_sha256', 'evidence_ref',
         ]);
       } finally {
         raw.close();

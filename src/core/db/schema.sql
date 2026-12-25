@@ -432,6 +432,19 @@ CREATE TABLE IF NOT EXISTS assessment_campaigns (
     completed_at           INTEGER,
     updated_at             INTEGER NOT NULL,
     last_failure_code      TEXT,
+    -- Phase 6M.2: immutable manifest identity for a frozen-manifest campaign.
+    -- Legacy source/operator campaigns leave every column NULL, so existing
+    -- rows and lifecycle semantics are unchanged. The exact-byte SHA-256 is
+    -- the idempotency key; its partial unique index is defined below.
+    manifest_sha256        TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64),
+    manifest_fingerprint   TEXT CHECK (manifest_fingerprint IS NULL OR length(manifest_fingerprint) = 64),
+    manifest_schema_version TEXT,
+    manifest_source_id     TEXT,
+    manifest_snapshot_id   TEXT,
+    manifest_artifact_sha256 TEXT CHECK (manifest_artifact_sha256 IS NULL OR length(manifest_artifact_sha256) = 64),
+    manifest_scope         TEXT CHECK (manifest_scope IS NULL OR manifest_scope IN ('all','root_domain','exact_host')),
+    manifest_seed          TEXT,
+    manifest_expected_count INTEGER CHECK (manifest_expected_count IS NULL OR manifest_expected_count >= 0),
     CHECK (selected_count <= available_count),
     CHECK (truncated_count = available_count - selected_count),
     CHECK (completed_at IS NULL OR completed_at >= created_at),
@@ -442,11 +455,32 @@ CREATE TABLE IF NOT EXISTS assessment_campaigns (
     CHECK (
         (origin = 'OPERATOR_INPUT' AND source_snapshot_ids = '[]')
         OR (origin = 'SOURCE_SNAPSHOT' AND source_snapshot_ids <> '[]')
+    ),
+    CHECK (
+        manifest_sha256 IS NULL
+        OR (
+            manifest_fingerprint IS NOT NULL
+            AND manifest_schema_version IS NOT NULL
+            AND manifest_source_id IS NOT NULL
+            AND manifest_snapshot_id IS NOT NULL
+            AND manifest_artifact_sha256 IS NOT NULL
+            AND manifest_scope IS NOT NULL
+            AND manifest_seed IS NOT NULL
+            AND manifest_expected_count IS NOT NULL
+            AND selected_count = manifest_expected_count
+        )
     )
 );
 
 CREATE INDEX IF NOT EXISTS idx_campaigns_status_updated
     ON assessment_campaigns(status, updated_at DESC);
+
+-- Phase 6M.2: a frozen manifest can be materialized AT MOST ONCE. The partial
+-- unique index is the database-enforced idempotency boundary; legacy campaigns
+-- (NULL) are outside it. Concurrent creators race safely: one wins, the other
+-- observes the committed campaign.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_manifest_sha256
+    ON assessment_campaigns(manifest_sha256) WHERE manifest_sha256 IS NOT NULL;
 
 -- 16. Per-candidate campaign checkpoints. The candidate's exact hostname,
 --     provenance and frozen selection position are stored here, so a resume
@@ -475,6 +509,14 @@ CREATE TABLE IF NOT EXISTS assessment_campaign_items (
     created_at            INTEGER NOT NULL,
     updated_at            INTEGER NOT NULL,
     completed_at          INTEGER,
+    -- Phase 6M.2: manifest-bound item provenance. Legacy campaigns leave all
+    -- three columns NULL. A manifest-bound item always carries the exact
+    -- published subject kind, the immutable campaign manifest SHA-256 and a
+    -- stable reference to the source_domain_evidence row that proved
+    -- membership in the frozen snapshot.
+    subject_kind          TEXT CHECK (subject_kind IS NULL OR subject_kind IN ('root_domain','exact_host')),
+    manifest_sha256       TEXT CHECK (manifest_sha256 IS NULL OR length(manifest_sha256) = 64),
+    evidence_ref          TEXT,
     PRIMARY KEY (campaign_id, canonical_hostname),
     CHECK (
         status <> 'IN_PROGRESS'
@@ -494,7 +536,11 @@ CREATE TABLE IF NOT EXISTS assessment_campaign_items (
         origin <> 'OPERATOR_INPUT'
         OR (source_snapshot_ids = '[]' AND source_refs = '[]' AND lineage_state = 'UNKNOWN')
     ),
-    CHECK (origin <> 'SOURCE_SNAPSHOT' OR source_refs <> '[]')
+    CHECK (origin <> 'SOURCE_SNAPSHOT' OR source_refs <> '[]'),
+    CHECK (
+        manifest_sha256 IS NULL
+        OR (subject_kind IS NOT NULL AND evidence_ref IS NOT NULL)
+    )
 );
 
 -- Frozen deterministic execution order within one campaign.
@@ -506,3 +552,6 @@ CREATE INDEX IF NOT EXISTS idx_campaign_items_campaign_status
 -- Expiring-lease lookup for stale-claim recovery.
 CREATE INDEX IF NOT EXISTS idx_campaign_items_claim
     ON assessment_campaign_items(campaign_id, status, lease_expires_at);
+-- Phase 6M.2: manifest-bound item membership and provenance audits.
+CREATE INDEX IF NOT EXISTS idx_campaign_items_manifest
+    ON assessment_campaign_items(manifest_sha256, campaign_id) WHERE manifest_sha256 IS NOT NULL;
