@@ -37,7 +37,9 @@ const EXPECTED_TABLES = [
 const EXPECTED_INDEXES = [
   'idx_campaign_items_campaign_status', // Phase 6I: eligible-claim scans/status counts
   'idx_campaign_items_claim', // Phase 6I: expired-lease recovery
+  'idx_campaign_items_manifest', // Phase 6M.2: manifest-bound item membership
   'idx_campaign_items_position', // Phase 6I: frozen deterministic order
+  'idx_campaigns_manifest_sha256', // Phase 6M.2: DB-enforced manifest uniqueness
   'idx_campaigns_status_updated', // Phase 6I: campaign status listing
   'idx_domain_assessments_created_at', // Phase 6C: assessment-order scans
   'idx_domain_assessments_hostname_time', // Phase 6C: exact-host latest/history lookup

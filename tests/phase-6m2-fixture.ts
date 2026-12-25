@@ -23,7 +23,7 @@ import {
 import { SAMPLE_ELIGIBILITY_POLICY, SAMPLE_PLAN_VERSION } from '../src/core/verify/batch/sample-plan';
 import { DISTRIBUTED_SAMPLE_ALGORITHM } from '../src/core/verify/batch/sampling';
 import { SOURCEC_SOURCE_ID } from '../src/core/sync/source-registry';
-import { Database } from 'better-sqlite3';
+import Database from 'better-sqlite3';
 import { cleanupTempDir, makeTempDir } from './helpers';
 
 export const makeM2Dir = (): string => makeTempDir('dess-phase-6m2-');
